@@ -1,0 +1,52 @@
+{
+  "name": "roshi-google-messages-mcp",
+  "version": "0.1.0",
+  "description": "Local-first Google Messages MCP server and workflow skill: pair messages.google.com/web, sync SMS/MMS/RCS into a SHA-256 SQLite FTS5 vault, import Android SMS Backup XML, export resumable HTML/MD/JSON archives, enforce lockable OTP/PII redaction, automate watch triggers, and send safeguarded texts and MMS photos.",
+  "author": {
+    "name": "RIAEvangelist (Brandon Nozaki Miller)",
+    "url": "https://github.com/RIAEvangelist"
+  },
+  "homepage": "https://riaevangelist.github.io/roshi-google-messages-mcp/",
+  "repository": "https://github.com/RIAEvangelist/roshi-google-messages-mcp",
+  "license": "MIT",
+  "keywords": [
+    "google-messages",
+    "sms",
+    "mms",
+    "rcs",
+    "sms-backup",
+    "watch-triggers",
+    "chain-of-custody",
+    "redaction",
+    "mcp",
+    "local-first"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Roshi's Google Messages MCP",
+    "shortDescription": "Local-first SMS, MMS & RCS for Google Messages: search, vault, XML import, OTP lock, watch & send",
+    "longDescription": "Connect any AI assistant to Google Messages (messages.google.com/web) with a crash-safe SHA-256 SQLite FTS5 vault, native Android SMS Backup & Restore XML importer, non-destructive edit/delete preservation, lockable ignore lists and OTP/PII redaction, declarative watch/trigger automations, scheduled SMS/MMS outbox, and searchable HTML/Markdown/JSON exports.",
+    "developerName": "RIAEvangelist (Roshi)",
+    "category": "Communication",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Run messages doctor and pair my Google Messages account.",
+      "Search my local SMS and MMS vault for recent plans with friends of the temple.",
+      "Export a searchable HTML gallery of my conversation with Brother Kenji."
+    ],
+    "websiteURL": "https://riaevangelist.github.io/roshi-google-messages-mcp/",
+    "termsOfServiceURL": "https://github.com/RIAEvangelist/roshi-google-messages-mcp/blob/main/LICENSE",
+    "brandColor": "#1A73E8",
+    "composerIcon": "./assets/logo.png",
+    "logo": "./assets/logo.png",
+    "screenshots": [
+      "./assets/roshi-google-messages-mcp-header.png"
+    ],
+    "supportURL": "https://github.com/RIAEvangelist/roshi-google-messages-mcp/issues"
+  }
+}

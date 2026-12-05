@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Capabilities — Roshi's Google Messages MCP</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-brand" href="index.html">
+        <img src="assets/logo.png" alt="Roshi's Google Messages MCP logo" width="40" height="40">
+        <span><strong>Roshi's Google Messages MCP</strong><small>SMS, MMS &amp; RCS with Friends of the Temple</small></span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="index.html">Overview</a>
+        <a href="capabilities.html" aria-current="page">Capabilities</a>
+        <a href="workflows.html">Temple Friends</a>
+        <a href="privacy.html">Privacy &amp; Vault</a>
+        <a href="tools.html">25 Tools</a>
+        <a href="cli.html">CLI &amp; Setup</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <span class="eyebrow">Capabilities</span>
+    <h1>Local-First Access Across Live Web &amp; Backups</h1>
+    <p class="lead">Every text thread, MMS photo, and RCS chat lives inside one fast, searchable SQLite FTS5 vault on your machine.</p>
+
+    <section class="grid">
+      <div class="card">
+        <h3>Live <code>messages.google.com/web</code> Pairing</h3>
+        <p>Isolated Chrome/Edge session supporting both Google Account emoji-tap pairing, QR code pairing, and Google Fi Sync — with automatic <code>"Use here"</code> session recovery.</p>
+      </div>
+      <div class="card">
+        <h3>Android SMS Backup &amp; Restore XML</h3>
+        <p>Streaming parser for <code>sms-*.xml</code> archives that imports SMS and group MMS threads while decoding Base64 MMS photos, audio, video, and vCards into SHA-256 media files.</p>
+      </div>
+      <div class="card">
+        <h3>FTS5 + Regex Search with &plusmn;N Context</h3>
+        <p>Search by keyword, regex, contact name, E.164 or formatted phone number, protocol (<code>SMS</code> / <code>MMS</code> / <code>RCS</code>), inclusive date ranges, and surrounding message context.</p>
+      </div>
+      <div class="card">
+        <h3>Crash-Safe Resumable HTML Galleries</h3>
+        <p>Exports <code>messages.json</code>, <code>messages.md</code>, and a standalone dark/light <code>index.html</code> viewer with protocol filtering, media-only toggle, atomic <code>.part</code> copies, and <code>resume_export</code>.</p>
+      </div>
+      <div class="card">
+        <h3>Read-Only USB ADB &amp; Takeout Import</h3>
+        <p>Optionally ingest Google Takeout, JSON, NDJSON, or CSV archives, or pull SMS read-only directly from a connected Android phone via <code>adb</code>.</p>
+      </div>
+      <div class="card">
+        <h3>Calm Unread Digest</h3>
+        <p>One tool call summarizes unread SMS/MMS/RCS conversations, recent MMS media attachments, and any remotely deleted messages preserved in the vault.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    MIT License &middot; <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp">GitHub</a> &middot; Part of the Roshi Local-First MCP Suite
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>

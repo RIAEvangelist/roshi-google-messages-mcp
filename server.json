@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.RIAEvangelist/roshi-google-messages-mcp",
+  "title": "Roshi's Google Messages MCP",
+  "description": "Google Messages MCP: local FTS5 SMS/MMS/RCS vault, SMS Backup XML import, OTP lock, watch & send.",
+  "version": "0.1.0",
+  "websiteUrl": "https://riaevangelist.github.io/roshi-google-messages-mcp/",
+  "repository": {
+    "url": "https://github.com/RIAEvangelist/roshi-google-messages-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "roshi-google-messages-mcp",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

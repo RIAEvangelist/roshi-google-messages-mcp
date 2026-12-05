@@ -1,0 +1,433 @@
+"""Multi-account pairing and session management for Roshi's Google Messages MCP.
+
+Supports three modes under one unified local store (`~/.roshi-google-messages-mcp/`):
+1. `web`   — Google Messages for Web (`messages.google.com/web`) via isolated persistent Chrome/Edge profile.
+             Works with BOTH Google Account pairing (emoji match on phone) AND QR Code device pairing.
+2. `fi`    — Google Fi Sync on `messages.google.com/web` (syncs SMS/MMS even when phone is offline).
+3. `local` — Archive-only account for SMS Backup & Restore XML and Google Takeout imports (zero browser needed).
+
+SECURITY CONTRACT:
+- Never return Google session cookies (`SAPISID`, `SID`, `HSID`, `SSID`, `OSID`) or pairing tokens in tool outputs.
+- All browser profiles and session artifacts live privately inside `~/.roshi-google-messages-mcp/` (0600 on POSIX).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .policy import DEFAULT_STATE_DIR
+
+MESSAGES_WEB_ORIGIN = "https://messages.google.com"
+MESSAGES_WEB_AUTH_URL = "https://messages.google.com/web/authentication"
+MESSAGES_WEB_CONVERSATIONS_URL = "https://messages.google.com/web/conversations"
+
+
+def slugify_account(name: str) -> str:
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", (name or "").strip().lower()).strip("_.")
+    return slug or "default"
+
+
+def _now_iso() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _atomic_write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    if os.name != "nt":
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+
+
+def detect_system_browser_channel() -> tuple[str | None, str | None]:
+    """Detect installed Chrome or Edge so Playwright doesn't require a large download."""
+    candidates: list[tuple[str, list[str]]] = [
+        (
+            "chrome",
+            [
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                str(Path.home() / r"AppData\Local\Google\Chrome\Application\chrome.exe"),
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "/usr/bin/google-chrome",
+                "/usr/bin/google-chrome-stable",
+            ],
+        ),
+        (
+            "msedge",
+            [
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+                "/usr/bin/microsoft-edge",
+            ],
+        ),
+    ]
+    for channel, paths in candidates:
+        for p in paths:
+            if Path(p).exists():
+                return channel, p
+    for cmd, channel in (("google-chrome", "chrome"), ("chrome", "chrome"), ("msedge", "msedge")):
+        found = shutil.which(cmd)
+        if found:
+            return channel, found
+    return None, None
+
+
+def detect_adb_binary() -> str | None:
+    """Detect Android Debug Bridge (`adb`) if installed for optional local USB read-only fallback."""
+    found = shutil.which("adb")
+    if found:
+        return found
+    win_default = Path.home() / "AppData" / "Local" / "Android" / "Sdk" / "platform-tools" / "adb.exe"
+    if win_default.exists():
+        return str(win_default)
+    return None
+
+
+@dataclass
+class AccountProfile:
+    alias: str
+    mode: str = "web"  # 'web' | 'fi' | 'local'
+    pairing_method: str = "google_account"  # 'google_account' | 'qr' | 'fi' | 'local'
+    email: str = ""
+    phone_label: str = ""
+    authuser: int = 0
+    profile_dir: str = ""
+    cookies_file: str = ""
+    last_verified_at: str = ""
+    last_sync_at: str = ""
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def safe_dict(self) -> dict[str, Any]:
+        """Return safe account metadata (zero cookies, zero pairing secrets)."""
+        return {
+            "alias": self.alias,
+            "mode": self.mode,
+            "pairing_method": self.pairing_method,
+            "email": self.email,
+            "phone_label": self.phone_label,
+            "authuser": self.authuser,
+            "has_cookies": bool(self.cookies_file and Path(self.cookies_file).exists()),
+            "has_browser_profile": bool(self.profile_dir and Path(self.profile_dir).exists()),
+            "last_verified_at": self.last_verified_at,
+            "last_sync_at": self.last_sync_at,
+        }
+
+
+class AccountStore:
+    """Manages multi-account / multi-phone Google Messages profiles."""
+
+    def __init__(self, state_dir: Path | str | None = None) -> None:
+        env_dir = os.environ.get("ROSHI_GMESSAGES_STATE_DIR")
+        self.state_dir = (
+            Path(state_dir) if state_dir else (Path(env_dir) if env_dir else DEFAULT_STATE_DIR)
+        )
+        self.accounts_file = self.state_dir / "accounts.json"
+        self.accounts_dir = self.state_dir / "accounts"
+
+    def _load_raw(self) -> dict[str, Any]:
+        if self.accounts_file.exists():
+            try:
+                data = json.loads(self.accounts_file.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+        return {"default_account": None, "accounts": {}}
+
+    def _save_raw(self, data: dict[str, Any]) -> None:
+        _atomic_write_json(self.accounts_file, data)
+
+    def list_accounts(self) -> list[AccountProfile]:
+        raw = self._load_raw()
+        out: list[AccountProfile] = []
+        for alias, info in raw.get("accounts", {}).items():
+            if isinstance(info, dict):
+                out.append(self._from_dict(alias, info))
+        return out
+
+    def get_default_alias(self) -> str | None:
+        raw = self._load_raw()
+        default = raw.get("default_account")
+        if default and default in raw.get("accounts", {}):
+            return str(default)
+        keys = list(raw.get("accounts", {}).keys())
+        return keys[0] if keys else None
+
+    def set_default_account(self, account: str) -> AccountProfile:
+        prof = self.get_account(account)
+        raw = self._load_raw()
+        raw["default_account"] = prof.alias
+        self._save_raw(raw)
+        return prof
+
+    def get_account(self, account: str | None = None) -> AccountProfile:
+        raw = self._load_raw()
+        accounts = raw.get("accounts", {})
+        if not accounts:
+            raise LookupError(
+                "No Google Messages accounts are paired yet. Call `connect_account(alias='personal', mode='web')` "
+                "to pair with messages.google.com/web (via Google Account or QR code), or `import_sms_backup(...)` "
+                "to load an Android SMS Backup & Restore XML archive."
+            )
+        target = account.strip() if account else self.get_default_alias()
+        if not target:
+            raise LookupError("No default Google Messages account configured.")
+        low = target.lower()
+        for alias, info in accounts.items():
+            if (
+                alias.lower() == low
+                or str(info.get("email", "")).lower() == low
+                or str(info.get("phone_label", "")).lower() == low
+            ):
+                return self._from_dict(alias, info)
+        slug = slugify_account(target)
+        if slug in accounts:
+            return self._from_dict(slug, accounts[slug])
+        available = [f"{a} ({i.get('mode')}: {i.get('email') or i.get('phone_label') or 'paired'})" for a, i in accounts.items()]
+        raise LookupError(f"Unknown account {account!r}. Connected accounts: {available}")
+
+    def upsert_account(self, profile: AccountProfile, *, make_default: bool = False) -> AccountProfile:
+        raw = self._load_raw()
+        accounts = raw.setdefault("accounts", {})
+        slug = slugify_account(profile.alias)
+        acct_dir = self.accounts_dir / slug
+        acct_dir.mkdir(parents=True, exist_ok=True)
+        if not profile.profile_dir:
+            profile.profile_dir = str(acct_dir / "browser_profile")
+        if not profile.cookies_file:
+            profile.cookies_file = str(acct_dir / "cookies.json")
+        accounts[slug] = {
+            "alias": slug,
+            "mode": profile.mode,
+            "pairing_method": profile.pairing_method,
+            "email": profile.email,
+            "phone_label": profile.phone_label,
+            "authuser": int(profile.authuser),
+            "profile_dir": profile.profile_dir,
+            "cookies_file": profile.cookies_file,
+            "last_verified_at": profile.last_verified_at,
+            "last_sync_at": profile.last_sync_at,
+            "extra": profile.extra,
+        }
+        if make_default or not raw.get("default_account"):
+            raw["default_account"] = slug
+        self._save_raw(raw)
+        profile.alias = slug
+        return profile
+
+    def remove_account(self, account: str) -> dict[str, Any]:
+        prof = self.get_account(account)
+        raw = self._load_raw()
+        raw.get("accounts", {}).pop(prof.alias, None)
+        if raw.get("default_account") == prof.alias:
+            remaining = list(raw.get("accounts", {}).keys())
+            raw["default_account"] = remaining[0] if remaining else None
+        self._save_raw(raw)
+        return {"removed": prof.alias, "remaining_accounts": list(raw.get("accounts", {}).keys())}
+
+    def save_cookies(self, profile: AccountProfile, cookies: list[dict[str, Any]]) -> Path:
+        path = Path(profile.cookies_file)
+        _atomic_write_json(path, cookies)
+        return path
+
+    def _from_dict(self, alias: str, info: dict[str, Any]) -> AccountProfile:
+        return AccountProfile(
+            alias=alias,
+            mode=str(info.get("mode", "web") or "web"),
+            pairing_method=str(info.get("pairing_method", "google_account") or "google_account"),
+            email=str(info.get("email", "")),
+            phone_label=str(info.get("phone_label", "")),
+            authuser=int(info.get("authuser", 0) or 0),
+            profile_dir=str(info.get("profile_dir", "")),
+            cookies_file=str(info.get("cookies_file", "")),
+            last_verified_at=str(info.get("last_verified_at", "")),
+            last_sync_at=str(info.get("last_sync_at", "")),
+            extra=dict(info.get("extra", {})) if isinstance(info.get("extra"), dict) else {},
+        )
+
+
+def register_local_account(
+    store: AccountStore,
+    *,
+    alias: str = "archive",
+    phone_label: str = "",
+    email: str = "",
+    make_default: bool = False,
+) -> dict[str, Any]:
+    """Register a local-only account (for SMS Backup & Restore XML / Takeout archives)."""
+    profile = AccountProfile(
+        alias=slugify_account(alias),
+        mode="local",
+        pairing_method="local",
+        email=email.strip(),
+        phone_label=phone_label.strip(),
+        last_verified_at=_now_iso(),
+    )
+    profile = store.upsert_account(profile, make_default=make_default)
+    return {"status": "connected", "mode": "local", "account": profile.safe_dict()}
+
+
+def browser_login_google_messages(
+    store: AccountStore,
+    *,
+    alias: str | None = None,
+    mode: str = "web",
+    pairing_method: str = "google_account",
+    phone_label: str = "",
+    authuser: int = 0,
+    headless: bool = False,
+    timeout_seconds: int = 240,
+    make_default: bool = False,
+) -> dict[str, Any]:
+    """Launch an isolated Chrome/Edge profile to pair with messages.google.com/web.
+
+    Supports:
+    - Google Account pairing (sign in + match emoji prompt on Android Google Messages)
+    - QR Code device pairing (scan QR code in Google Messages app -> Device pairing)
+    - Google Fi sync (`mode='fi'`)
+    """
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as exc:
+        raise RuntimeError(
+            "Playwright is not installed. Run `setup.ps1` or `pip install playwright`."
+        ) from exc
+
+    channel, browser_path = detect_system_browser_channel()
+    slug = slugify_account(alias or ("fi" if mode == "fi" else f"phone_{authuser}"))
+    acct_dir = store.accounts_dir / slug
+    profile_dir = acct_dir / "browser_profile"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+
+    target_url = (
+        f"{MESSAGES_WEB_CONVERSATIONS_URL}?authuser={int(authuser)}"
+        if authuser
+        else MESSAGES_WEB_CONVERSATIONS_URL
+    )
+    captured_cookies: list[dict[str, Any]] = []
+    detected_email = ""
+    paired = False
+
+    with sync_playwright() as p:
+        launch_kwargs: dict[str, Any] = {
+            "user_data_dir": str(profile_dir),
+            "headless": headless,
+            "args": ["--disable-blink-features=AutomationControlled"],
+        }
+        if channel:
+            launch_kwargs["channel"] = channel
+        try:
+            context = p.chromium.launch_persistent_context(**launch_kwargs)
+        except Exception:
+            launch_kwargs.pop("channel", None)
+            context = p.chromium.launch_persistent_context(**launch_kwargs)
+
+        try:
+            page = context.pages[0] if context.pages else context.new_page()
+            page.goto(target_url, wait_until="domcontentloaded", timeout=40_000)
+
+            deadline = time.time() + max(15, int(timeout_seconds))
+            while time.time() < deadline:
+                cur_url = (page.url or "").lower()
+
+                # If another browser tab owns the active session, gently claim it here
+                try:
+                    use_here = page.locator("button:has-text('Use here'), button:has-text('USE HERE')")
+                    if use_here.count() > 0 and use_here.first.is_visible():
+                        use_here.first.click()
+                        page.wait_for_timeout(1200)
+                except Exception:
+                    pass
+
+                # Check if we are in the live conversations view (not authentication/sign-in)
+                in_conversations = (
+                    "messages.google.com/web/conversations" in cur_url
+                    and "/authentication" not in cur_url
+                    and "accounts.google.com" not in cur_url
+                )
+                has_conv_dom = False
+                if in_conversations:
+                    try:
+                        has_conv_dom = bool(
+                            page.evaluate(
+                                """() => Boolean(
+                                    document.querySelector('mws-conversation-list-item, mw-conversation-list-item, [data-e2e-conversation], mws-conversations-list, a[href*="/web/conversations/"]')
+                                )"""
+                            )
+                        )
+                    except Exception:
+                        has_conv_dom = False
+
+                if in_conversations and has_conv_dom:
+                    try:
+                        email_guess = page.evaluate(
+                            """() => {
+                                const els = document.querySelectorAll('a[aria-label*="@"], button[aria-label*="@"], img[alt*="@"]');
+                                for (const el of els) {
+                                    const txt = (el.getAttribute('aria-label') || el.getAttribute('alt') || '');
+                                    const m = txt.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/);
+                                    if (m) return m[0];
+                                }
+                                return '';
+                            }"""
+                        )
+                        if isinstance(email_guess, str) and email_guess:
+                            detected_email = email_guess
+                    except Exception:
+                        pass
+                    captured_cookies = context.cookies(["https://messages.google.com", "https://google.com"])
+                    paired = True
+                    break
+
+                page.wait_for_timeout(1500)
+                if headless and (deadline - time.time()) > 15:
+                    deadline = time.time() + 12
+        finally:
+            context.close()
+
+    if not paired:
+        mode_note = "headless session check" if headless else "interactive pairing"
+        raise TimeoutError(
+            f"Google Messages for Web {mode_note} did not reach the conversations view within {timeout_seconds}s. "
+            f"Call `connect_account(alias={slug!r}, mode={mode!r}, headless=False)` and complete either "
+            "Google Account emoji pairing or QR code pairing in the opened browser window."
+        )
+
+    final_alias = slugify_account(alias or detected_email or slug)
+    profile = AccountProfile(
+        alias=final_alias,
+        mode=mode,
+        pairing_method="fi" if mode == "fi" else pairing_method,
+        email=detected_email,
+        phone_label=phone_label.strip(),
+        authuser=int(authuser),
+        profile_dir=str(profile_dir),
+        cookies_file=str(store.accounts_dir / final_alias / "cookies.json"),
+        last_verified_at=_now_iso(),
+    )
+    profile = store.upsert_account(profile, make_default=make_default)
+    if captured_cookies:
+        store.save_cookies(profile, captured_cookies)
+
+    return {
+        "status": "connected",
+        "mode": mode,
+        "pairing_method": profile.pairing_method,
+        "browser_channel": channel or "playwright-chromium",
+        "browser_path": browser_path or "",
+        "account": profile.safe_dict(),
+    }

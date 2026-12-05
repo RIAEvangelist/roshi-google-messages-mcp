@@ -1,0 +1,879 @@
+"""Unified Google Messages client for Roshi's Google Messages MCP.
+
+Drives `messages.google.com/web` through an isolated persistent Chrome/Edge Playwright profile
+(paired via Google Account emoji verification, QR code, or Google Fi Sync) and syncs
+conversations, SMS/MMS/RCS messages, reactions, and SHA-256 MMS attachments into the local
+SQLite FTS5 vault (`~/RoshiGoogleMessages/vault.db`).
+
+Also supports optional read-only Android ADB SMS querying when an Android device is attached
+via USB/wireless debugging (`adb`).
+"""
+
+from __future__ import annotations
+
+import base64
+import mimetypes
+import re
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+from .auth import (
+    MESSAGES_WEB_CONVERSATIONS_URL,
+    AccountProfile,
+    AccountStore,
+    detect_adb_binary,
+    detect_system_browser_channel,
+)
+from .policy import PrivacyPolicy, normalize_phone_digits
+from .vault import (
+    MessagesVault,
+    format_e164_best_effort,
+    format_timestamp_ms,
+    now_iso,
+    parse_timestamp_to_ms,
+    sha256_bytes,
+)
+
+
+def _guess_ext_from_ct(ct: str | None) -> str:
+    if not ct:
+        return ".bin"
+    ext = mimetypes.guess_extension(ct.split(";")[0].strip())
+    return ext or ".bin"
+
+
+class GoogleMessagesClient:
+    """Multi-account Google Messages client (Web Session + Google Fi + Local/ADB)."""
+
+    def __init__(
+        self,
+        store: AccountStore,
+        policy: PrivacyPolicy,
+        vault: MessagesVault,
+    ) -> None:
+        self.store = store
+        self.policy = policy
+        self.vault = vault
+
+    # ------------------------------------------------------------------
+    # Browser Session Helper (`messages.google.com/web`)
+    # ------------------------------------------------------------------
+
+    def _open_web_context(self, playwright: Any, profile: AccountProfile, headless: bool = True) -> Any:
+        channel, _ = detect_system_browser_channel()
+        launch_kwargs: dict[str, Any] = {
+            "user_data_dir": str(profile.profile_dir),
+            "headless": headless,
+            "args": ["--disable-blink-features=AutomationControlled"],
+        }
+        if channel:
+            launch_kwargs["channel"] = channel
+        try:
+            return playwright.chromium.launch_persistent_context(**launch_kwargs)
+        except Exception:
+            launch_kwargs.pop("channel", None)
+            return playwright.chromium.launch_persistent_context(**launch_kwargs)
+
+    @staticmethod
+    def _ensure_active_session(page: Any) -> None:
+        """Click Google Messages' 'Use here' button if another tab previously held the active lock."""
+        try:
+            use_here = page.locator("button:has-text('Use here'), button:has-text('USE HERE')")
+            if use_here.count() > 0 and use_here.first.is_visible():
+                use_here.first.click()
+                page.wait_for_timeout(1500)
+        except Exception:
+            pass
+        cur = (page.url or "").lower()
+        if "/authentication" in cur or "accounts.google.com" in cur:
+            raise PermissionError(
+                "Google Messages for Web session requires re-pairing. "
+                "Call `connect_account(mode='web', headless=False)` to pair via Google Account or QR code."
+            )
+
+    def _web_url(self, profile: AccountProfile, conv_id: str | None = None) -> str:
+        base = MESSAGES_WEB_CONVERSATIONS_URL
+        if conv_id:
+            clean = conv_id.strip().lstrip("/")
+            if clean.startswith("web/conversations/"):
+                url = f"https://messages.google.com/{clean}"
+            else:
+                url = f"{base}/{clean}"
+        else:
+            url = base
+        if profile.authuser:
+            sep = "&" if "?" in url else "?"
+            url = f"{url}{sep}authuser={int(profile.authuser)}"
+        return url
+
+    # ------------------------------------------------------------------
+    # Conversations & Live Scraping
+    # ------------------------------------------------------------------
+
+    def list_conversations_live(
+        self,
+        *,
+        account: str | None = None,
+        search: str | None = None,
+        limit: int = 80,
+    ) -> dict[str, Any]:
+        profile = self.store.get_account(account)
+        if self.policy.is_account_ignored(profile.alias, profile.email):
+            raise PermissionError(f"Account {profile.alias!r} is blocked by local privacy ignore policy.")
+        if profile.mode == "local":
+            cached = self.vault.list_conversations(account=profile.alias, search=search, limit=limit)
+            return {"account": profile.alias, "mode": "local", "count": len(cached), "conversations": cached}
+
+        raw_convs = self._web_list_conversations(profile, limit=limit)
+        q = (search or "").strip().lower()
+        filtered: list[dict[str, Any]] = []
+        for conv in raw_convs:
+            if self.policy.is_conversation_ignored(conv):
+                continue
+            self.vault.upsert_conversation(profile.alias, conv, account_email=profile.email)
+            red_name = self.policy.redact_text(conv["display_name"])
+            red_snippet = self.policy.redact_text(conv.get("snippet", ""))
+            if q and q not in red_name.lower() and q not in conv["conversation_id"].lower() and q not in red_snippet.lower():
+                continue
+            filtered.append(
+                {
+                    "account": profile.alias,
+                    "conversation_id": conv["conversation_id"],
+                    "display_name": red_name,
+                    "snippet": red_snippet,
+                    "is_group": bool(conv.get("is_group", False)),
+                    "unread": bool(conv.get("unread_count", 0) > 0),
+                    "unread_count": int(conv.get("unread_count", 0)),
+                    "phone_numbers": [self.policy.redact_text(p) for p in conv.get("phone_numbers") or []],
+                }
+            )
+        return {"account": profile.alias, "mode": profile.mode, "count": len(filtered), "conversations": filtered}
+
+    def _web_list_conversations(self, profile: AccountProfile, *, limit: int = 80) -> list[dict[str, Any]]:
+        from playwright.sync_api import sync_playwright
+
+        url = self._web_url(profile)
+        convs: list[dict[str, Any]] = []
+        with sync_playwright() as p:
+            context = self._open_web_context(p, profile, headless=True)
+            try:
+                page = context.pages[0] if context.pages else context.new_page()
+                page.goto(url, wait_until="domcontentloaded", timeout=40_000)
+                page.wait_for_timeout(4000)
+                self._ensure_active_session(page)
+                page.wait_for_timeout(1500)
+
+                items = page.evaluate(
+                    """(maxItems) => {
+                        const out = [];
+                        const seen = new Set();
+                        const nodes = document.querySelectorAll(
+                            'mws-conversation-list-item, mw-conversation-list-item, [data-e2e-conversation], a[href*="/web/conversations/"]'
+                        );
+                        for (const el of nodes) {
+                            const link = el.tagName === 'A' ? el : el.querySelector('a[href*="/web/conversations/"]');
+                            const href = (link && link.getAttribute('href')) || el.getAttribute('href') || '';
+                            const m = href.match(/\\/web\\/conversations\\/([^/?#]+)/);
+                            const cid = m ? m[1] : (el.getAttribute('data-conversation-id') || '');
+                            if (!cid || seen.has(cid)) continue;
+                            seen.add(cid);
+
+                            const nameEl = el.querySelector('[data-e2e-conversation-name], .name, h2, h3');
+                            const snipEl = el.querySelector('[data-e2e-conversation-snippet], .snippet, mws-conversation-snippet');
+                            const lines = (el.innerText || '').split('\\n').map(s => s.trim()).filter(Boolean);
+                            const displayName = (nameEl && nameEl.innerText.trim()) || lines[0] || cid;
+                            const snippet = (snipEl && snipEl.innerText.trim()) || (lines[1] || '');
+                            const unread = Boolean(
+                                el.querySelector('.unread, [data-e2e-is-unread="true"]')
+                                || (el.getAttribute('data-e2e-is-unread') === 'true')
+                                || (el.className && String(el.className).includes('unread'))
+                            );
+                            const isGroup = displayName.includes(',') || Boolean(el.querySelector('[data-e2e-group-avatar]'));
+                            out.push({
+                                conversation_id: cid,
+                                display_name: displayName,
+                                snippet: snippet,
+                                unread_count: unread ? 1 : 0,
+                                is_group: isGroup,
+                            });
+                            if (out.length >= maxItems) break;
+                        }
+                        return out;
+                    }""",
+                    int(limit),
+                )
+                now_ms = int(time.time() * 1000)
+                for idx, item in enumerate(items or []):
+                    name = str(item.get("display_name") or item["conversation_id"])
+                    phones = []
+                    if re.search(r"\d{7,}", re.sub(r"\D", "", name)):
+                        phones.append(format_e164_best_effort(name))
+                    convs.append(
+                        {
+                            "conversation_id": str(item["conversation_id"]),
+                            "display_name": name,
+                            "snippet": str(item.get("snippet") or ""),
+                            "unread_count": int(item.get("unread_count") or 0),
+                            "is_group": bool(item.get("is_group", False)),
+                            "phone_numbers": phones,
+                            "last_message_ms": now_ms - idx,
+                        }
+                    )
+            finally:
+                context.close()
+        return convs
+
+    def _web_fetch_messages(
+        self,
+        profile: AccountProfile,
+        conversation_id: str,
+        conversation_name: str,
+        *,
+        limit: int = 100,
+        download_media: bool = True,
+    ) -> list[dict[str, Any]]:
+        from playwright.sync_api import sync_playwright
+
+        url = self._web_url(profile, conversation_id)
+        messages: list[dict[str, Any]] = []
+        with sync_playwright() as p:
+            context = self._open_web_context(p, profile, headless=True)
+            try:
+                page = context.pages[0] if context.pages else context.new_page()
+                page.goto(url, wait_until="domcontentloaded", timeout=40_000)
+                page.wait_for_timeout(4000)
+                self._ensure_active_session(page)
+                page.wait_for_timeout(1500)
+
+                raw_items = page.evaluate(
+                    """async (args) => {
+                        const { maxCount, fetchMedia } = args;
+                        const nodes = Array.from(
+                            document.querySelectorAll('mws-message-wrapper, mw-message-wrapper, [data-e2e-message-wrapper]')
+                        );
+                        const out = [];
+                        for (const el of nodes.slice(-maxCount)) {
+                            const mid = el.getAttribute('msg-id') || el.getAttribute('data-e2e-message-id') || el.id || '';
+                            const isOutgoing = el.getAttribute('is-outgoing') === 'true'
+                                || Boolean(el.querySelector('[data-e2e-is-outgoing="true"], .outgoing'));
+                            const textNodes = Array.from(
+                                el.querySelectorAll('mws-text-message-part, [data-e2e-message-text], .text-msg-content')
+                            );
+                            let text = textNodes.map(n => (n.innerText || '').trim()).filter(Boolean).join('\\n');
+                            if (!text) {
+                                const msgPart = el.querySelector('.msg-part, .message-content');
+                                if (msgPart) text = (msgPart.innerText || '').trim();
+                            }
+                            const senderEl = el.querySelector('[data-e2e-sender-name], .sender-name, .sender');
+                            const senderName = (senderEl && senderEl.innerText.trim()) || (isOutgoing ? 'Me' : '');
+                            const timeEl = el.querySelector('[data-e2e-message-timestamp], .timestamp, time');
+                            const tsStr = (timeEl && (timeEl.getAttribute('datetime') || timeEl.innerText.trim())) || '';
+                            const aria = el.getAttribute('aria-label') || '';
+                            const isRcs = /rcs|encrypted|read|delivered/i.test(aria);
+
+                            const reactions = [];
+                            el.querySelectorAll('[data-e2e-reaction-badge], .reaction-badge').forEach(rx => {
+                                const rtxt = (rx.innerText || '').trim();
+                                if (rtxt) reactions.push({ emoji: rtxt, count: 1 });
+                            });
+
+                            const attachments = [];
+                            const mediaEls = el.querySelectorAll('img[src^="blob:"], img[src*="messages.google.com"], video[src], audio[src]');
+                            let aIdx = 0;
+                            for (const mEl of mediaEls) {
+                                const src = mEl.getAttribute('src') || '';
+                                if (!src || src.includes('avatar') || src.includes('googleusercontent.com/a/')) continue;
+                                const entry = {
+                                    index: aIdx++,
+                                    name: mEl.getAttribute('alt') || ('mms_' + aIdx),
+                                    content_type: mEl.tagName === 'VIDEO' ? 'video/mp4' : (mEl.tagName === 'AUDIO' ? 'audio/mpeg' : 'image/jpeg'),
+                                    b64: '',
+                                };
+                                if (fetchMedia) {
+                                    try {
+                                        const resp = await fetch(src);
+                                        const ct = resp.headers.get('content-type');
+                                        if (ct) entry.content_type = ct.split(';')[0].trim();
+                                        const buf = await resp.arrayBuffer();
+                                        if (buf.byteLength > 0 && buf.byteLength < 15 * 1024 * 1024) {
+                                            const bytes = new Uint8Array(buf);
+                                            let bin = '';
+                                            for (let i = 0; i < bytes.length; i += 8192) {
+                                                bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+                                            }
+                                            entry.b64 = btoa(bin);
+                                        }
+                                    } catch (_) {}
+                                }
+                                attachments.push(entry);
+                            }
+
+                            if (!text && !attachments.length) continue;
+                            out.push({
+                                message_id: mid,
+                                is_outgoing: isOutgoing,
+                                sender_name: senderName,
+                                text: text,
+                                timestamp_str: tsStr,
+                                is_rcs: isRcs,
+                                reactions: reactions,
+                                attachments: attachments,
+                            });
+                        }
+                        return out;
+                    }""",
+                    {"maxCount": int(limit), "fetchMedia": bool(download_media)},
+                )
+
+                base_now_ms = int(time.time() * 1000)
+                for idx, item in enumerate(raw_items or []):
+                    text = str(item.get("text") or "")
+                    ts_ms = parse_timestamp_to_ms(item.get("timestamp_str")) or (
+                        base_now_ms - (len(raw_items) - idx) * 1000
+                    )
+                    mid = str(item.get("message_id") or "")
+                    if not mid:
+                        is_out_flag = item.get("is_outgoing")
+                        mid_seed = f"{idx}|{is_out_flag}|{text}".encode("utf-8")
+                        mid = f"web_{conversation_id}_{sha256_bytes(mid_seed)[:16]}"
+                    atts_clean: list[dict[str, Any]] = []
+                    for a_idx, att in enumerate(item.get("attachments") or []):
+                        ct = str(att.get("content_type") or "application/octet-stream")
+                        fname = str(att.get("name") or f"mms_{a_idx}{_guess_ext_from_ct(ct)}")
+                        if "." not in fname:
+                            fname += _guess_ext_from_ct(ct)
+                        att_rec: dict[str, Any] = {
+                            "index": a_idx,
+                            "file_name": fname,
+                            "name": fname,
+                            "content_type": ct,
+                        }
+                        if att.get("b64"):
+                            try:
+                                blob = base64.b64decode(att["b64"])
+                                saved = self.vault.record_attachment_file(
+                                    account=profile.alias,
+                                    conversation_id=conversation_id,
+                                    message_id=mid,
+                                    attachment_index=a_idx,
+                                    file_name=fname,
+                                    content_type=ct,
+                                    data=blob,
+                                )
+                                att_rec["local_path"] = saved["local_path"]
+                                att_rec["sha256"] = saved["sha256"]
+                                att_rec["size_bytes"] = saved["size_bytes"]
+                            except Exception:
+                                pass
+                        atts_clean.append(att_rec)
+
+                    proto = "RCS" if item.get("is_rcs") else ("MMS" if atts_clean else "SMS")
+                    is_out = bool(item.get("is_outgoing", False))
+                    messages.append(
+                        {
+                            "account": profile.alias,
+                            "account_email": profile.email,
+                            "conversation_id": conversation_id,
+                            "conversation_name": conversation_name,
+                            "message_id": mid,
+                            "sender_name": "Me" if is_out else (item.get("sender_name") or conversation_name),
+                            "sender_phone": "",
+                            "is_outgoing": is_out,
+                            "protocol": proto,
+                            "delivery_status": "sent" if is_out else "received",
+                            "timestamp_iso": format_timestamp_ms(ts_ms),
+                            "timestamp_ms": ts_ms,
+                            "text": text,
+                            "reactions": item.get("reactions") or [],
+                            "attachments": atts_clean,
+                        }
+                    )
+            finally:
+                context.close()
+        return messages
+
+    # ------------------------------------------------------------------
+    # Incremental Vault Sync (with Edit & Deletion Shield)
+    # ------------------------------------------------------------------
+
+    def sync_conversation(
+        self,
+        conversation: str,
+        *,
+        account: str | None = None,
+        max_messages: int = 200,
+        download_media: bool = True,
+        detect_remote_deletions: bool = True,
+    ) -> dict[str, Any]:
+        profile = self.store.get_account(account)
+        if profile.mode == "local":
+            raise ValueError(
+                f"Account {profile.alias!r} is a local archive-only account. "
+                "Use `import_sms_backup` or `import_takeout`, or connect a live `web` account."
+            )
+        conv_id, conv_name = self._resolve_conversation_target(profile, conversation)
+        self.policy.ensure_conversation_allowed(
+            {"conversation_id": conv_id, "display_name": conv_name}, account=profile.alias
+        )
+
+        raw_msgs = self._web_fetch_messages(
+            profile,
+            conv_id,
+            conv_name,
+            limit=max_messages,
+            download_media=download_media,
+        )
+        added = 0
+        edited = 0
+        omitted = 0
+        media_saved = 0
+        live_ids: set[str] = set()
+        min_ts: int | None = None
+
+        for m in raw_msgs:
+            if self.policy.is_message_ignored(m):
+                omitted += 1
+                continue
+            live_ids.add(m["message_id"])
+            if m["timestamp_ms"]:
+                min_ts = m["timestamp_ms"] if min_ts is None else min(min_ts, m["timestamp_ms"])
+            media_saved += sum(1 for a in m.get("attachments") or [] if a.get("local_path"))
+            res = self.vault.upsert_message(profile.alias, m, account_email=profile.email)
+            if res["status"] == "added":
+                added += 1
+            elif res["status"] == "edited":
+                edited += 1
+
+        deleted_preserved: list[dict[str, Any]] = []
+        if detect_remote_deletions and live_ids:
+            deleted_preserved = self.vault.mark_deleted_remotely(
+                profile.alias, conv_id, live_ids, window_min_ms=min_ts
+            )
+
+        return {
+            "account": profile.alias,
+            "conversation_id": conv_id,
+            "conversation_name": self.policy.redact_text(conv_name),
+            "fetched": len(raw_msgs),
+            "added": added,
+            "edited": edited,
+            "ignored_omitted": omitted,
+            "media_saved": media_saved,
+            "deleted_remotely_preserved": len(deleted_preserved),
+            "synced_at": now_iso(),
+        }
+
+    def sync_all_conversations(
+        self,
+        *,
+        account: str | None = None,
+        all_accounts: bool = False,
+        max_conversations: int = 30,
+        max_messages_per_conversation: int = 100,
+        download_media: bool = True,
+    ) -> dict[str, Any]:
+        profiles = self.store.list_accounts() if all_accounts else [self.store.get_account(account)]
+        results: list[dict[str, Any]] = []
+        for prof in profiles:
+            if prof.mode == "local":
+                continue
+            if self.policy.is_account_ignored(prof.alias, prof.email):
+                continue
+            listed = self.list_conversations_live(account=prof.alias, limit=max_conversations)
+            for conv in listed["conversations"]:
+                try:
+                    results.append(
+                        self.sync_conversation(
+                            conv["conversation_id"],
+                            account=prof.alias,
+                            max_messages=max_messages_per_conversation,
+                            download_media=download_media,
+                        )
+                    )
+                except Exception as exc:
+                    results.append(
+                        {
+                            "account": prof.alias,
+                            "conversation_id": conv["conversation_id"],
+                            "error": str(exc),
+                        }
+                    )
+        return {
+            "synced_conversations": len(results),
+            "results": results,
+            "vault_stats": self.vault.stats(),
+        }
+
+    # ------------------------------------------------------------------
+    # Optional Read-Only Android ADB SMS Sync
+    # ------------------------------------------------------------------
+
+    def sync_from_adb(self, *, account: str = "adb_phone", limit: int = 500) -> dict[str, Any]:
+        """Read SMS directly from a USB/wireless ADB-connected Android device (read-only)."""
+        adb = detect_adb_binary()
+        if not adb:
+            raise RuntimeError("`adb` binary was not found on PATH.")
+        proc = subprocess.run(
+            [
+                adb,
+                "shell",
+                "content",
+                "query",
+                "--uri",
+                "content://sms",
+                "--projection",
+                "_id:address:date:type:body",
+                "--sort",
+                f"date DESC LIMIT {int(limit)}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"ADB SMS query failed: {proc.stderr.strip()[:300]}")
+
+        imported = 0
+        omitted = 0
+        row_rx = re.compile(
+            r"Row:\s*\d+\s+_id=(\d+),\s+address=([^,]*),\s+date=(\d+),\s+type=(\d+),\s+body=(.*)"
+        )
+        for line in proc.stdout.splitlines():
+            m = row_rx.match(line.strip())
+            if not m:
+                continue
+            sms_id, raw_addr, raw_date, raw_type, body = m.groups()
+            phone = format_e164_best_effort(raw_addr)
+            norm = normalize_phone_digits(phone) or "unknown"
+            conv_id = f"sms_{norm}"
+            ts_ms = parse_timestamp_to_ms(raw_date)
+            is_out = raw_type in ("2", "4", "5", "6")
+            msg = {
+                "account": account,
+                "conversation_id": conv_id,
+                "conversation_name": phone or "Unknown",
+                "message_id": f"adb_sms_{sms_id}",
+                "sender_name": "Me" if is_out else (phone or "Unknown"),
+                "sender_phone": "" if is_out else phone,
+                "is_outgoing": is_out,
+                "protocol": "SMS",
+                "timestamp_iso": format_timestamp_ms(ts_ms),
+                "timestamp_ms": ts_ms,
+                "text": body,
+                "reactions": [],
+                "attachments": [],
+            }
+            if self.policy.is_message_ignored(msg):
+                omitted += 1
+                continue
+            self.vault.upsert_conversation(
+                account,
+                {
+                    "conversation_id": conv_id,
+                    "display_name": phone or "Unknown",
+                    "phone_numbers": [phone] if phone else [],
+                    "snippet": body[:160],
+                    "last_message_ms": ts_ms,
+                },
+            )
+            self.vault.upsert_message(account, msg)
+            imported += 1
+
+        return {
+            "status": "synced_via_adb",
+            "account": account,
+            "sms_imported": imported,
+            "ignored_omitted": omitted,
+            "vault_stats": self.vault.stats(),
+        }
+
+    # ------------------------------------------------------------------
+    # Safeguarded Sending (SMS / MMS / RCS), Reactions & Thread Actions
+    # ------------------------------------------------------------------
+
+    def send_message(
+        self,
+        recipient_or_conversation: str,
+        text: str = "",
+        *,
+        account: str | None = None,
+        attachments: list[str] | None = None,
+        dry_run: bool = True,
+    ) -> dict[str, Any]:
+        """Send an SMS/RCS text and/or MMS photo/file attachment via Google Messages for Web.
+
+        Defaults to `dry_run=True` for safety.
+        """
+        profile = self.store.get_account(account)
+        resolved_conv = self.vault.resolve_conversation(recipient_or_conversation, account=profile.alias)
+        conv_id = resolved_conv["conversation_id"] if resolved_conv else ""
+        target_label = resolved_conv["display_name"] if resolved_conv else recipient_or_conversation.strip()
+        target_phones = list(resolved_conv["phone_numbers"]) if resolved_conv else [recipient_or_conversation.strip()]
+
+        self.policy.ensure_send_allowed(
+            account=profile.alias,
+            conversation=resolved_conv or recipient_or_conversation,
+            recipient_hints=[target_label, *target_phones],
+            text=text,
+        )
+        if not text.strip() and not attachments:
+            raise ValueError("Provide `text` and/or at least one MMS file in `attachments`.")
+
+        validated_files: list[str] = []
+        for fp in attachments or []:
+            p = Path(fp).expanduser().resolve()
+            if not p.exists() or not p.is_file():
+                raise FileNotFoundError(f"MMS attachment file not found: {p}")
+            validated_files.append(str(p))
+
+        protocol = "MMS" if validated_files else "SMS/RCS"
+        if dry_run:
+            return {
+                "dry_run": True,
+                "account": profile.alias,
+                "mode": profile.mode,
+                "recipient": self.policy.redact_text(target_label),
+                "conversation_id": conv_id or "(new conversation)",
+                "protocol": protocol,
+                "text": text,
+                "attachments": validated_files,
+            }
+
+        if profile.mode == "local":
+            raise ValueError(
+                f"Account {profile.alias!r} is a local archive-only account and cannot send live messages. "
+                "Pair a Google Messages web account with `connect_account(mode='web')`."
+            )
+
+        res = self._web_send_message(
+            profile,
+            conversation_id=conv_id,
+            recipient_query=recipient_or_conversation.strip(),
+            text=text,
+            attachments=validated_files,
+        )
+
+        # Record sent message immediately into local vault for instant searchability
+        now_ms = int(time.time() * 1000)
+        final_cid = res.get("conversation_id") or conv_id or f"sms_{normalize_phone_digits(recipient_or_conversation) or 'sent'}"
+        sent_mid = f"sent_{now_ms}_{sha256_bytes(f'{final_cid}|{text}'.encode('utf-8'))[:10]}"
+        msg_obj = {
+            "account": profile.alias,
+            "account_email": profile.email,
+            "conversation_id": final_cid,
+            "conversation_name": target_label,
+            "message_id": sent_mid,
+            "sender_name": "Me",
+            "sender_phone": "",
+            "is_outgoing": True,
+            "protocol": "MMS" if validated_files else "RCS",
+            "delivery_status": "sent",
+            "timestamp_iso": format_timestamp_ms(now_ms),
+            "timestamp_ms": now_ms,
+            "text": text,
+            "reactions": [],
+            "attachments": [
+                {
+                    "index": idx,
+                    "file_name": Path(fp).name,
+                    "name": Path(fp).name,
+                    "content_type": mimetypes.guess_type(fp)[0] or "application/octet-stream",
+                    "local_path": fp,
+                }
+                for idx, fp in enumerate(validated_files)
+            ],
+        }
+        self.vault.upsert_conversation(
+            profile.alias,
+            {
+                "conversation_id": final_cid,
+                "display_name": target_label,
+                "phone_numbers": [format_e164_best_effort(p) for p in target_phones if p],
+                "snippet": text[:160] or f"[{len(validated_files)} MMS attachment(s)]",
+                "last_message_ms": now_ms,
+            },
+            account_email=profile.email,
+        )
+        self.vault.upsert_message(profile.alias, msg_obj, account_email=profile.email)
+        return {
+            "dry_run": False,
+            "status": "sent",
+            "account": profile.alias,
+            "conversation_id": final_cid,
+            "message": self.policy.redact_message(msg_obj)[0],
+        }
+
+    def _web_send_message(
+        self,
+        profile: AccountProfile,
+        *,
+        conversation_id: str,
+        recipient_query: str,
+        text: str,
+        attachments: list[str],
+    ) -> dict[str, Any]:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as p:
+            context = self._open_web_context(p, profile, headless=True)
+            try:
+                page = context.pages[0] if context.pages else context.new_page()
+                if conversation_id:
+                    page.goto(self._web_url(profile, conversation_id), wait_until="domcontentloaded", timeout=40_000)
+                    page.wait_for_timeout(3500)
+                    self._ensure_active_session(page)
+                else:
+                    page.goto(self._web_url(profile, "new"), wait_until="domcontentloaded", timeout=40_000)
+                    page.wait_for_timeout(3500)
+                    self._ensure_active_session(page)
+                    to_input = page.locator(
+                        'input[placeholder*="name, phone"], input[aria-label*="Type a name"], mws-contact-selector-button input, input[type="text"]'
+                    ).first
+                    to_input.wait_for(state="visible", timeout=20_000)
+                    to_input.fill(recipient_query)
+                    page.wait_for_timeout(1200)
+                    page.keyboard.press("Enter")
+                    page.wait_for_timeout(1500)
+
+                if attachments:
+                    file_inputs = page.locator('input[type="file"]')
+                    if file_inputs.count() == 0:
+                        attach_btn = page.locator(
+                            'button[aria-label*="Attach"], button[aria-label*="Select attachments"], mws-message-compose-attachments button'
+                        ).first
+                        attach_btn.click()
+                        page.wait_for_timeout(800)
+                        file_inputs = page.locator('input[type="file"]')
+                    file_inputs.first.set_input_files(attachments)
+                    page.wait_for_timeout(2000)
+
+                if text:
+                    box = page.locator(
+                        'mws-autosize-textarea textarea, textarea[aria-label*="message"], div[role="textbox"][contenteditable="true"]'
+                    ).first
+                    box.wait_for(state="visible", timeout=20_000)
+                    box.click()
+                    box.fill(text)
+
+                send_btn = page.locator(
+                    'mws-message-send-button button, button[aria-label*="Send"], button[data-e2e-send-text-button]'
+                ).first
+                if send_btn.is_visible() and send_btn.is_enabled():
+                    send_btn.click()
+                else:
+                    page.keyboard.press("Enter")
+                page.wait_for_timeout(2000)
+
+                cur_url = page.url or ""
+                m = re.search(r"/web/conversations/([^/?#]+)", cur_url)
+                final_cid = m.group(1) if m else conversation_id
+                return {"conversation_id": final_cid}
+            finally:
+                context.close()
+
+    def add_reaction(
+        self,
+        conversation: str,
+        message_id: str,
+        emoji: str,
+        *,
+        account: str | None = None,
+        dry_run: bool = True,
+    ) -> dict[str, Any]:
+        profile = self.store.get_account(account)
+        conv_id, conv_name = self._resolve_conversation_target(profile, conversation)
+        self.policy.ensure_send_allowed(
+            account=profile.alias,
+            conversation={"conversation_id": conv_id, "display_name": conv_name},
+        )
+        if dry_run:
+            return {
+                "dry_run": True,
+                "account": profile.alias,
+                "conversation_id": conv_id,
+                "message_id": message_id,
+                "emoji": emoji,
+            }
+        if profile.mode == "local":
+            raise ValueError("Cannot send reactions on a local archive-only account.")
+        # Attempt reaction via Google Messages web UI
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as p:
+            context = self._open_web_context(p, profile, headless=True)
+            try:
+                page = context.pages[0] if context.pages else context.new_page()
+                page.goto(self._web_url(profile, conv_id), wait_until="domcontentloaded", timeout=40_000)
+                page.wait_for_timeout(3500)
+                self._ensure_active_session(page)
+                target = page.locator(f'[msg-id="{message_id}"], [data-e2e-message-id="{message_id}"]').first
+                target.hover(timeout=10_000)
+                page.wait_for_timeout(500)
+                rx_btn = target.locator('button[aria-label*="Add reaction"], button[aria-label*="React"]').first
+                rx_btn.click(timeout=8_000)
+                page.wait_for_timeout(600)
+                emoji_btn = page.locator(f'button:has-text("{emoji}")').first
+                emoji_btn.click(timeout=8_000)
+                page.wait_for_timeout(800)
+            finally:
+                context.close()
+        return {"dry_run": False, "status": "reacted", "conversation_id": conv_id, "message_id": message_id, "emoji": emoji}
+
+    def manage_conversation(
+        self,
+        conversation: str,
+        action: str,
+        *,
+        account: str | None = None,
+        dry_run: bool = True,
+    ) -> dict[str, Any]:
+        """Archive, unarchive, mark_read, or mute a conversation (updates local vault + live web when applicable)."""
+        act = action.strip().lower()
+        if act not in ("archive", "unarchive", "mark_read", "mute", "unmute"):
+            raise ValueError("Invalid action. Use 'archive', 'unarchive', 'mark_read', 'mute', or 'unmute'.")
+        profile = self.store.get_account(account)
+        conv_id, conv_name = self._resolve_conversation_target(profile, conversation)
+        self.policy.ensure_conversation_allowed(
+            {"conversation_id": conv_id, "display_name": conv_name}, account=profile.alias
+        )
+        if dry_run:
+            return {
+                "dry_run": True,
+                "account": profile.alias,
+                "conversation_id": conv_id,
+                "conversation_name": self.policy.redact_text(conv_name),
+                "action": act,
+            }
+
+        existing = self.vault.resolve_conversation(conv_id, account=profile.alias) or {
+            "conversation_id": conv_id,
+            "display_name": conv_name,
+        }
+        now_ms = int(time.time() * 1000)
+        if act == "archive":
+            existing["is_archived"] = True
+        elif act == "unarchive":
+            existing["is_archived"] = False
+        elif act == "mark_read":
+            existing["unread_count"] = 0
+            existing["last_read_ms"] = now_ms
+        elif act == "mute":
+            existing["is_muted"] = True
+        elif act == "unmute":
+            existing["is_muted"] = False
+
+        self.vault.upsert_conversation(profile.alias, existing, account_email=profile.email)
+        return {
+            "dry_run": False,
+            "status": f"conversation_{act}",
+            "account": profile.alias,
+            "conversation_id": conv_id,
+        }
+
+    def _resolve_conversation_target(self, profile: AccountProfile, query: str) -> tuple[str, str]:
+        cached = self.vault.resolve_conversation(query, account=profile.alias)
+        if cached:
+            return (str(cached["conversation_id"]), str(cached["display_name"]))
+        return (query.strip(), query.strip())

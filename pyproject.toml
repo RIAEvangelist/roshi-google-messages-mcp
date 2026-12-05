@@ -1,0 +1,77 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "roshi-google-messages-mcp"
+version = "0.1.0"
+description = "Roshi's Google Messages MCP — Local-first SMS, MMS & RCS MCP server, Antigravity/Claude/Codex plugin, and CLI for messages.google.com/web with SHA-256 SQLite FTS5 vault, SMS Backup & Restore XML import, non-destructive edit/delete preservation, resumable exports, lockable OTP/PII privacy policy, declarative watch triggers, and scheduled SMS/MMS outbox."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [
+    { name = "RIAEvangelist (Roshi)" },
+]
+keywords = [
+    "google-messages",
+    "sms",
+    "mms",
+    "rcs",
+    "android-messages",
+    "sms-backup",
+    "messaging",
+    "export",
+    "redaction",
+    "privacy",
+    "watch-triggers",
+    "chain-of-custody",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "antigravity",
+    "claude",
+    "codex",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: End Users/Desktop",
+    "Intended Audience :: Legal Industry",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Communications :: Chat",
+]
+dependencies = [
+    "mcp>=2.0.0",
+    "httpx>=0.27.0",
+    "playwright>=1.48.0",
+]
+
+[project.optional-dependencies]
+suite = [
+    "roshi-signal-mcp>=0.2.0",
+    "roshi-google-chat-mcp>=0.1.0",
+    "roshi-recorder-mcp>=0.1.1",
+    "roshi-transcription-mcp>=0.1.0",
+]
+
+[project.urls]
+Homepage = "https://riaevangelist.github.io/roshi-google-messages-mcp/"
+Documentation = "https://riaevangelist.github.io/roshi-google-messages-mcp/"
+Repository = "https://github.com/RIAEvangelist/roshi-google-messages-mcp"
+Issues = "https://github.com/RIAEvangelist/roshi-google-messages-mcp/issues"
+
+[project.scripts]
+roshi-google-messages-mcp = "gmessages_mcp.server:main"
+roshi-gmessages-cli = "gmessages_mcp.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["gmessages_mcp*"]

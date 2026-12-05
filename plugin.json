@@ -1,0 +1,18 @@
+{
+  "name": "roshi-google-messages-mcp",
+  "displayName": "Roshi's Google Messages MCP",
+  "version": "0.1.0",
+  "description": "Local-first SMS, MMS & RCS for Google Messages (messages.google.com/web) — search, sync into a SHA-256 FTS5 vault, import Android SMS Backup XML, export resumable archives, redact OTPs/PII under a CLI lock, automate watch triggers, and send safeguarded texts and MMS photos with friends of the temple.",
+  "author": {
+    "name": "RIAEvangelist (Roshi)",
+    "url": "https://github.com/RIAEvangelist"
+  },
+  "homepage": "https://riaevangelist.github.io/roshi-google-messages-mcp/",
+  "repository": "https://github.com/RIAEvangelist/roshi-google-messages-mcp",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "Run messages doctor and pair my Google Messages account (Google Account or QR code)",
+    "Search my local SMS and MMS vault for recent temple tea plans and show surrounding context",
+    "Import my Android SMS Backup XML into the local vault and export a searchable HTML gallery"
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "name": "roshi-google-messages-mcp-marketplace",
+  "owner": {
+    "name": "RIAEvangelist (Roshi)",
+    "url": "https://github.com/RIAEvangelist"
+  },
+  "metadata": {
+    "description": "Official plugin marketplace for Roshi's Google Messages MCP — local-first SMS, MMS & RCS vault, Android SMS Backup XML import, OTP/PII privacy lock, watch triggers, and safeguarded sends.",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "roshi-google-messages-mcp",
+      "description": "Read, search, sync, import SMS Backup XML, export, redact OTPs/PII, watch, schedule, react, and send SMS/MMS/RCS messages via Google Messages.",
+      "version": "0.1.0",
+      "source": "./"
+    }
+  ]
+}

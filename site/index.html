@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Roshi's Google Messages MCP — Local-First SMS, MMS &amp; RCS</title>
+  <meta property="og:title" content="Roshi's Google Messages MCP">
+  <meta property="og:description" content="Local-first SMS, MMS &amp; RCS for Google Messages: SHA-256 FTS5 vault, SMS Backup XML import, OTP privacy lock, watch triggers, and safeguarded sends with friends of the temple.">
+  <meta property="og:image" content="assets/og-preview.jpg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-brand" href="index.html">
+        <img src="assets/logo.png" alt="Roshi's Google Messages MCP logo" width="40" height="40">
+        <span><strong>Roshi's Google Messages MCP</strong><small>SMS, MMS &amp; RCS with Friends of the Temple</small></span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="index.html" aria-current="page">Overview</a>
+        <a href="capabilities.html">Capabilities</a>
+        <a href="workflows.html">Temple Friends</a>
+        <a href="privacy.html">Privacy &amp; Vault</a>
+        <a href="tools.html">25 Tools</a>
+        <a href="cli.html">CLI &amp; Setup</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <img class="hero-banner" src="assets/roshi-google-messages-mcp-header.png" alt="Roshi's Google Messages MCP Hero Banner — Roshi sharing glowing SMS and MMS bubbles on the lantern-lit temple veranda">
+      <div class="hero-body">
+        <span class="eyebrow">Open MCP 2.x Server &middot; Antigravity &middot; Claude &middot; Codex &middot; CLI</span>
+        <h1>Local-First SMS, MMS &amp; RCS for Google Messages</h1>
+        <p class="lead">
+          Keep every text and photo with friends of the temple searchable and yours. Pair with
+          <strong><code>messages.google.com/web</code></strong> (Google Account, QR Code, or Google Fi Sync) or import
+          <strong>Android SMS Backup &amp; Restore XML</strong> into a local SHA-256 SQLite FTS5 vault with 2FA OTP redaction,
+          resumable HTML galleries, watch triggers, and safeguarded SMS/MMS sends.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="cli.html">Install &amp; Pair</a>
+          <a class="btn" href="workflows.html">Temple Workflows</a>
+          <a class="btn" href="tools.html">All 25 MCP Tools</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="grid" aria-label="Documentation sections">
+      <a class="card" href="capabilities.html">
+        <h3>Web Pairing, XML &amp; Vault &rarr;</h3>
+        <p>Google Account &amp; QR pairing, Google Fi Sync, streaming Android SMS Backup XML + Base64 MMS decoding, FTS5 search, and HTML galleries.</p>
+      </a>
+      <a class="card" href="workflows.html">
+        <h3>SMS/MMS with Temple Friends &rarr;</h3>
+        <p>Safeguarded SMS/MMS photo sends, declarative watch triggers (reply, react, sync, export, Antigravity tasks), and scheduled reminders.</p>
+      </a>
+      <a class="card" href="privacy.html">
+        <h3>2FA OTP Redaction &amp; Privacy Lock &rarr;</h3>
+        <p>Built-in SMS OTP masking, Luhn-validated PII presets, phone-aware ignore lists, edit/deletion shield, and tamper-resistant CLI lock.</p>
+      </a>
+      <a class="card" href="tools.html">
+        <h3>25 MCP Tools Reference &rarr;</h3>
+        <p>Filterable reference covering pairing, FTS5 search with &plusmn;N context, SMS Backup XML import, resumable exports, privacy, and automation.</p>
+      </a>
+    </section>
+
+    <section id="quick-install">
+      <h2>Quick Install</h2>
+      <div class="tabs" role="tablist">
+        <button class="tab-btn" role="tab" aria-selected="true" data-install-tab="antigravity">Antigravity</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-install-tab="uvx">Claude / Cursor / uvx</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-install-tab="codex">OpenAI Codex</button>
+      </div>
+      <div class="code-box" data-install-panel="antigravity">
+        <button class="copy-btn" data-copy-target="#cmd-agy">Copy</button>
+        <pre><code id="cmd-agy">agy plugin install RIAEvangelist/roshi-google-messages-mcp</code></pre>
+      </div>
+      <div class="code-box" data-install-panel="uvx" hidden>
+        <button class="copy-btn" data-copy-target="#cmd-uvx">Copy</button>
+        <pre><code id="cmd-uvx">{
+  "mcpServers": {
+    "roshi-google-messages-mcp": { "command": "uvx", "args": ["roshi-google-messages-mcp"] }
+  }
+}</code></pre>
+      </div>
+      <div class="code-box" data-install-panel="codex" hidden>
+        <button class="copy-btn" data-copy-target="#cmd-codex">Copy</button>
+        <pre><code id="cmd-codex">[mcp_servers.roshi-google-messages-mcp]
+command = "uvx"
+args = ["roshi-google-messages-mcp"]</code></pre>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    MIT License &middot; <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp">GitHub</a> &middot; Part of the Roshi Local-First MCP Suite
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>

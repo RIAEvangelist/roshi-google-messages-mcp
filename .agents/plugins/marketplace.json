@@ -1,0 +1,20 @@
+{
+  "name": "roshi-google-messages-mcp-marketplace",
+  "interface": {
+    "displayName": "Roshi's Google Messages MCP"
+  },
+  "plugins": [
+    {
+      "name": "roshi-google-messages-mcp",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Communication"
+    }
+  ]
+}

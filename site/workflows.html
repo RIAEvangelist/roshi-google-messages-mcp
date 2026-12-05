@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Temple Friends Workflows — Roshi's Google Messages MCP</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-brand" href="index.html">
+        <img src="assets/logo.png" alt="Roshi's Google Messages MCP logo" width="40" height="40">
+        <span><strong>Roshi's Google Messages MCP</strong><small>SMS, MMS &amp; RCS with Friends of the Temple</small></span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="index.html">Overview</a>
+        <a href="capabilities.html">Capabilities</a>
+        <a href="workflows.html" aria-current="page">Temple Friends</a>
+        <a href="privacy.html">Privacy &amp; Vault</a>
+        <a href="tools.html">25 Tools</a>
+        <a href="cli.html">CLI &amp; Setup</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <span class="eyebrow">Temple Friends Workflows</span>
+    <h1>Warm SMS, MMS &amp; Watch Automations</h1>
+    <p class="lead">Send safeguarded SMS/MMS photo updates, react with RCS emoji, schedule temple reminders, and automate incoming threads cleanly.</p>
+
+    <figure class="feature-figure">
+      <img src="assets/roshi-temple-friends-messages.png" alt="Roshi sharing glowing SMS text bubbles and MMS photo cards of tea, temple bell, and mountain sunrise with friends of the temple">
+      <figcaption>Sharing SMS reminders and MMS photos of evening tea and mountain sunrise with friends of the temple — locally archived and always safeguarded with dry-run confirmation.</figcaption>
+    </figure>
+
+    <section class="grid">
+      <div class="card">
+        <h3>Safeguarded SMS &amp; MMS Photo Sends</h3>
+        <p><code>send_message</code> previews every recipient, text, and MMS attachment with <code>dry_run=True</code> by default before touching <code>messages.google.com/web</code>.</p>
+      </div>
+      <div class="card">
+        <h3>Declarative Watch Triggers</h3>
+        <p>Match <code>message_added</code>, <code>message_edited</code>, <code>message_deleted</code>, or <code>mms_received</code> and trigger <code>reply</code>, <code>react</code>, <code>sync</code>, <code>export</code>, <code>webhook</code>, <code>antigravity_task</code>, or any <code>command</code> with redacted <code>GMESSAGES_*</code> env vars.</p>
+      </div>
+      <div class="card">
+        <h3>Local Scheduled SMS/MMS Outbox</h3>
+        <p>Queue morning sitting reminders, tea invitations, or follow-ups via <code>manage_scheduled_messages</code> using <code>send_at</code> or <code>delay_minutes</code>.</p>
+      </div>
+    </section>
+
+    <h2>Example: Auto-Archive Temple MMS Photos &amp; React</h2>
+    <div class="code-box">
+      <button class="copy-btn" data-copy-target="#wf-rule">Copy</button>
+      <pre><code id="wf-rule">manage_watch_rules(
+  action="add",
+  name="Archive Temple Tea Photos",
+  event_types=["mms_received"],
+  conversation="Temple Friends",
+  actions=[
+    {"type": "react", "emoji": "🙏"},
+    {"type": "sync"},
+    {"type": "export"}
+  ]
+)</code></pre>
+    </div>
+  </main>
+
+  <footer>
+    MIT License &middot; <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp">GitHub</a> &middot; Part of the Roshi Local-First MCP Suite
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>

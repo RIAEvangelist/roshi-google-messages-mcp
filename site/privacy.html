@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy &amp; Vault — Roshi's Google Messages MCP</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-brand" href="index.html">
+        <img src="assets/logo.png" alt="Roshi's Google Messages MCP logo" width="40" height="40">
+        <span><strong>Roshi's Google Messages MCP</strong><small>SMS, MMS &amp; RCS with Friends of the Temple</small></span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="index.html">Overview</a>
+        <a href="capabilities.html">Capabilities</a>
+        <a href="workflows.html">Temple Friends</a>
+        <a href="privacy.html" aria-current="page">Privacy &amp; Vault</a>
+        <a href="tools.html">25 Tools</a>
+        <a href="cli.html">CLI &amp; Setup</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <span class="eyebrow">Privacy &amp; Chain-of-Custody</span>
+    <h1>Lockable Privacy Policy &amp; Built-In 2FA OTP Shield</h1>
+    <p class="lead">Text messages carry your most sensitive data — bank alerts, medical reminders, and 2FA login codes. Roshi's Google Messages MCP keeps strict boundaries enforced locally.</p>
+
+    <section class="grid">
+      <div class="card">
+        <h3>Built-In <code>otp</code> Redaction Preset</h3>
+        <p>Enable <code>otp</code> alongside <code>ssn</code>, Luhn-validated <code>credit_card</code>, <code>email</code>, <code>phone</code>, <code>secrets</code>, <code>bank_account</code>, and <code>ipv4</code> so AI assistants never see SMS verification codes.</p>
+      </div>
+      <div class="card">
+        <h3>Phone-Aware Ignore Lists</h3>
+        <p>Block entire <code>accounts</code>, <code>conversations</code>, <code>contacts</code> (matching <code>+15551234567</code> and <code>(555) 123-4567</code> equally), <code>keywords</code>, or <code>regexes</code> from reads, searches, exports, and sends.</p>
+      </div>
+      <div class="card">
+        <h3>Anti-Oracle Search Verification</h3>
+        <p>Every search hit is re-checked <em>after</em> redaction — searching for a masked OTP, SSN, or secret term returns zero hits and leaks nothing.</p>
+      </div>
+      <div class="card">
+        <h3>Non-Destructive Edit &amp; Delete Shield</h3>
+        <p>Vaulted SMS/MMS/RCS messages in <code>~/RoshiGoogleMessages/vault.db</code> preserve <code>original_text</code>, <code>edit_history</code>, and <code>deleted_remotely_at</code> with SHA-256 media hashes.</p>
+      </div>
+    </section>
+
+    <div class="callout">
+      <strong>CLI-Only Tamper Lock:</strong> Run <code>.\gmessages-tool.ps1 policy preset-on otp</code> and <code>.\gmessages-tool.ps1 policy lock</code> from your terminal. While locked, MCP tools can only <em>add</em> stricter rules and receive <code>PolicyLockedError</code> if anything tries to weaken protections.
+    </div>
+  </main>
+
+  <footer>
+    MIT License &middot; <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp">GitHub</a> &middot; Part of the Roshi Local-First MCP Suite
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>

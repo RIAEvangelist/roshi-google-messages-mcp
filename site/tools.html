@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>25 MCP Tools — Roshi's Google Messages MCP</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-brand" href="index.html">
+        <img src="assets/logo.png" alt="Roshi's Google Messages MCP logo" width="40" height="40">
+        <span><strong>Roshi's Google Messages MCP</strong><small>SMS, MMS &amp; RCS with Friends of the Temple</small></span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="index.html">Overview</a>
+        <a href="capabilities.html">Capabilities</a>
+        <a href="workflows.html">Temple Friends</a>
+        <a href="privacy.html">Privacy &amp; Vault</a>
+        <a href="tools.html" aria-current="page">25 Tools</a>
+        <a href="cli.html">CLI &amp; Setup</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <span class="eyebrow">MCP Tool Reference</span>
+    <h1>All 25 MCP Tools</h1>
+    <input id="tool-filter" class="filter-input" type="search" placeholder="Filter tools by name, category, or keyword...">
+
+    <table>
+      <thead>
+        <tr><th>Tool</th><th>Category</th><th>Purpose</th></tr>
+      </thead>
+      <tbody>
+        <tr data-tool-row><td><code>messages_doctor</code></td><td>Diagnostics</td><td>Inspect browser availability, ADB, paired accounts, vault stats, privacy lock, and Roshi suite status.</td></tr>
+        <tr data-tool-row><td><code>connect_account</code></td><td>Auth</td><td>Pair <code>messages.google.com/web</code> (Google Account or QR code), Google Fi Sync, or local archive account.</td></tr>
+        <tr data-tool-row><td><code>list_accounts</code></td><td>Auth</td><td>List paired accounts (safe metadata only), switch default account, or disconnect an account.</td></tr>
+        <tr data-tool-row><td><code>list_conversations</code></td><td>Read</td><td>List SMS/MMS/RCS threads from vault or live web with search, unread, group, and archive filters.</td></tr>
+        <tr data-tool-row><td><code>get_conversation</code></td><td>Read</td><td>Inspect metadata, participants, phone numbers, and counts for a thread.</td></tr>
+        <tr data-tool-row><td><code>get_messages</code></td><td>Read</td><td>Read conversation messages with inclusive dates, protocol (SMS/MMS/RCS), sender, media filter, and optional sync.</td></tr>
+        <tr data-tool-row><td><code>search_messages</code></td><td>Search</td><td>Full-text SQLite FTS5 + regex search with &plusmn;N context window, protocol filter, and anti-oracle redaction.</td></tr>
+        <tr data-tool-row><td><code>get_unread_digest</code></td><td>Read</td><td>Calm cross-account unread digest including recent MMS media and remotely deleted messages preserved locally.</td></tr>
+        <tr data-tool-row><td><code>list_contacts</code></td><td>Read</td><td>Search contacts and phone numbers indexed in the local vault.</td></tr>
+        <tr data-tool-row><td><code>extract_attachment</code></td><td>Media</td><td>Locate or copy a single SHA-256 verified MMS/RCS attachment for inspection.</td></tr>
+        <tr data-tool-row><td><code>sync_conversations</code></td><td>Vault</td><td>Incrementally sync one or all conversations (+ MMS media) from live web or read-only USB ADB.</td></tr>
+        <tr data-tool-row><td><code>import_sms_backup</code></td><td>Import</td><td>Stream-import Android SMS Backup &amp; Restore XML (<code>sms-*.xml</code>) including Base64 MMS media.</td></tr>
+        <tr data-tool-row><td><code>import_takeout</code></td><td>Import</td><td>Import Google Takeout, JSON, NDJSON, CSV, or XML archive folders into the local vault.</td></tr>
+        <tr data-tool-row><td><code>export_conversation</code></td><td>Export</td><td>Crash-safe atomic export of a thread + MMS media to JSON, Markdown, and searchable HTML gallery.</td></tr>
+        <tr data-tool-row><td><code>resume_export</code></td><td>Export</td><td>Resume an interrupted export, clean leftover <code>.part</code> files, repair media, and add new messages.</td></tr>
+        <tr data-tool-row><td><code>send_message</code></td><td>Send</td><td>Safeguarded SMS/MMS/RCS send (with photo/file attachments); defaults to <code>dry_run=True</code>.</td></tr>
+        <tr data-tool-row><td><code>manage_reaction</code></td><td>Send</td><td>Add an RCS emoji reaction to a message; defaults to <code>dry_run=True</code>.</td></tr>
+        <tr data-tool-row><td><code>manage_conversation</code></td><td>Send</td><td>Archive, unarchive, mark read, mute, or unmute a conversation; defaults to <code>dry_run=True</code>.</td></tr>
+        <tr data-tool-row><td><code>get_privacy_policy</code></td><td>Privacy</td><td>Inspect active ignore lists, redaction presets (including <code>otp</code>), and CLI lock status.</td></tr>
+        <tr data-tool-row><td><code>manage_ignore_list</code></td><td>Privacy</td><td>Add/remove ignore entries (<code>accounts</code>, <code>conversations</code>, <code>contacts</code>, <code>keywords</code>, <code>regexes</code>).</td></tr>
+        <tr data-tool-row><td><code>manage_redaction_rules</code></td><td>Privacy</td><td>Toggle redaction, presets (<code>otp</code>, <code>ssn</code>, <code>credit_card</code>, ...), custom terms, and custom regexes.</td></tr>
+        <tr data-tool-row><td><code>test_redaction</code></td><td>Privacy</td><td>Dry-run sample SMS text against active ignore &amp; redaction rules.</td></tr>
+        <tr data-tool-row><td><code>manage_watch_rules</code></td><td>Automation</td><td>Create, list, toggle, or delete watch rules for incoming SMS/MMS/RCS events.</td></tr>
+        <tr data-tool-row><td><code>manage_messages_watcher</code></td><td>Automation</td><td>Start/stop background watcher daemon, run once, inspect new messages since cursor, or reset cursor.</td></tr>
+        <tr data-tool-row><td><code>manage_scheduled_messages</code></td><td>Automation</td><td>Schedule future SMS/MMS texts, list jobs, cancel pending sends, or dispatch due outbox items.</td></tr>
+      </tbody>
+    </table>
+  </main>
+
+  <footer>
+    MIT License &middot; <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp">GitHub</a> &middot; Part of the Roshi Local-First MCP Suite
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>
