@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "roshi-google-messages-mcp"
-version = "0.1.0"
+version = "0.1.1"
 description = "Roshi's Google Messages MCP — Local-first SMS, MMS & RCS MCP server, Antigravity/Claude/Codex plugin, and CLI for messages.google.com/web with SHA-256 SQLite FTS5 vault, SMS Backup & Restore XML import, non-destructive edit/delete preservation, resumable exports, lockable OTP/PII privacy policy, declarative watch triggers, and scheduled SMS/MMS outbox."
 readme = "README.md"
 license = "MIT"

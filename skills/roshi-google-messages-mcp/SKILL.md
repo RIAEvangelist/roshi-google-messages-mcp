@@ -50,3 +50,9 @@ Calm, local-first **SMS, MMS & RCS** messaging for **Google Messages** (`message
 - **Declarative watch & trigger rules**:
   - `manage_watch_rules(action="add"|"list"|"enable"|"disable"|"delete", event_types=["message_added","message_edited","message_deleted","mms_received"], actions=[{"type":"reply"|"react"|"sync"|"export"|"webhook"|"antigravity_task"|"command", ...}])`.
   - `manage_messages_watcher(action="start"|"stop"|"status"|"run_once"|"check_new"|"reset_cursor")`.
+
+<!-- ROSHI-ECOSYSTEM-INTEGRATION -->
+## Roshi / TWiN Ecosystem & Hostname (`roshi.messages.local`)
+
+- Canonical local hostname: `roshi.messages.local` (prefers `roshi-server-manager-mcp` when installed; degrades cleanly standalone if declined).
+- Preferred sibling Roshi MCPs: `roshi-server-manager-mcp`, `roshi-speech-mcp`, `roshi-agent-board-mcp`.
