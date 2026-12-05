@@ -97,6 +97,22 @@ def detect_adb_binary() -> str | None:
     return None
 
 
+def _normalize_labels(labels: list[str] | None) -> list[str]:
+    """Trim, drop empty values, and deduplicate account labels case-insensitively."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in labels or []:
+        clean = str(raw).strip()
+        if not clean:
+            continue
+        low = clean.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        out.append(clean)
+    return out
+
+
 @dataclass
 class AccountProfile:
     alias: str
@@ -104,6 +120,8 @@ class AccountProfile:
     pairing_method: str = "google_account"  # 'google_account' | 'qr' | 'fi' | 'local'
     email: str = ""
     phone_label: str = ""
+    labels: list[str] = field(default_factory=list)
+    is_default: bool = False
     authuser: int = 0
     profile_dir: str = ""
     cookies_file: str = ""
@@ -111,14 +129,17 @@ class AccountProfile:
     last_sync_at: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
 
-    def safe_dict(self) -> dict[str, Any]:
+    def safe_dict(self, *, is_default: bool | None = None) -> dict[str, Any]:
         """Return safe account metadata (zero cookies, zero pairing secrets)."""
+        default_flag = self.is_default if is_default is None else bool(is_default)
         return {
             "alias": self.alias,
             "mode": self.mode,
             "pairing_method": self.pairing_method,
             "email": self.email,
             "phone_label": self.phone_label,
+            "labels": list(self.labels),
+            "is_default": default_flag,
             "authuser": self.authuser,
             "has_cookies": bool(self.cookies_file and Path(self.cookies_file).exists()),
             "has_browser_profile": bool(self.profile_dir and Path(self.profile_dir).exists()),
@@ -151,28 +172,63 @@ class AccountStore:
     def _save_raw(self, data: dict[str, Any]) -> None:
         _atomic_write_json(self.accounts_file, data)
 
+    @staticmethod
+    def _resolve_default_alias(raw: dict[str, Any]) -> str | None:
+        accounts = raw.get("accounts", {})
+        default = raw.get("default_account")
+        if default and default in accounts:
+            return str(default)
+        keys = list(accounts.keys())
+        return keys[0] if keys else None
+
     def list_accounts(self) -> list[AccountProfile]:
         raw = self._load_raw()
+        default_alias = self._resolve_default_alias(raw)
         out: list[AccountProfile] = []
         for alias, info in raw.get("accounts", {}).items():
             if isinstance(info, dict):
-                out.append(self._from_dict(alias, info))
+                out.append(self._from_dict(alias, info, default_alias=default_alias))
         return out
 
     def get_default_alias(self) -> str | None:
-        raw = self._load_raw()
-        default = raw.get("default_account")
-        if default and default in raw.get("accounts", {}):
-            return str(default)
-        keys = list(raw.get("accounts", {}).keys())
-        return keys[0] if keys else None
+        return self._resolve_default_alias(self._load_raw())
 
     def set_default_account(self, account: str) -> AccountProfile:
         prof = self.get_account(account)
         raw = self._load_raw()
         raw["default_account"] = prof.alias
         self._save_raw(raw)
+        prof.is_default = True
         return prof
+
+    def add_label(self, account: str, label: str) -> AccountProfile:
+        clean = (label or "").strip()
+        if not clean:
+            raise ValueError("Provide a non-empty `label` to add.")
+        prof = self.get_account(account)
+        raw = self._load_raw()
+        info = raw.get("accounts", {}).get(prof.alias)
+        if not isinstance(info, dict):
+            raise LookupError(f"Unknown account {account!r}.")
+        labels = _normalize_labels(list(info.get("labels") or []) + [clean])
+        info["labels"] = labels
+        self._save_raw(raw)
+        return self._from_dict(prof.alias, info, default_alias=self._resolve_default_alias(raw))
+
+    def remove_label(self, account: str, label: str) -> AccountProfile:
+        clean = (label or "").strip()
+        if not clean:
+            raise ValueError("Provide a non-empty `label` to remove.")
+        prof = self.get_account(account)
+        raw = self._load_raw()
+        info = raw.get("accounts", {}).get(prof.alias)
+        if not isinstance(info, dict):
+            raise LookupError(f"Unknown account {account!r}.")
+        low = clean.lower()
+        labels = [lbl for lbl in _normalize_labels(info.get("labels")) if lbl.lower() != low]
+        info["labels"] = labels
+        self._save_raw(raw)
+        return self._from_dict(prof.alias, info, default_alias=self._resolve_default_alias(raw))
 
     def get_account(self, account: str | None = None) -> AccountProfile:
         raw = self._load_raw()
@@ -183,22 +239,42 @@ class AccountStore:
                 "to pair with messages.google.com/web (via Google Account or QR code), or `import_sms_backup(...)` "
                 "to load an Android SMS Backup & Restore XML archive."
             )
-        target = account.strip() if account else self.get_default_alias()
+        default_alias = self._resolve_default_alias(raw)
+        if account is not None and account.strip():
+            target = account.strip()
+        else:
+            env_account = (os.environ.get("ROSHI_ACCOUNT") or "").strip() or (
+                os.environ.get("AGY_ACCOUNT") or ""
+            ).strip()
+            target = env_account or default_alias
         if not target:
             raise LookupError("No default Google Messages account configured.")
         low = target.lower()
         for alias, info in accounts.items():
+            if not isinstance(info, dict):
+                continue
             if (
                 alias.lower() == low
                 or str(info.get("email", "")).lower() == low
                 or str(info.get("phone_label", "")).lower() == low
             ):
-                return self._from_dict(alias, info)
+                return self._from_dict(alias, info, default_alias=default_alias)
+        for alias, info in accounts.items():
+            if not isinstance(info, dict):
+                continue
+            if any(lbl.lower() == low for lbl in _normalize_labels(info.get("labels"))):
+                return self._from_dict(alias, info, default_alias=default_alias)
         slug = slugify_account(target)
-        if slug in accounts:
-            return self._from_dict(slug, accounts[slug])
-        available = [f"{a} ({i.get('mode')}: {i.get('email') or i.get('phone_label') or 'paired'})" for a, i in accounts.items()]
-        raise LookupError(f"Unknown account {account!r}. Connected accounts: {available}")
+        if slug in accounts and isinstance(accounts[slug], dict):
+            return self._from_dict(slug, accounts[slug], default_alias=default_alias)
+        available = [
+            f"{a} ({i.get('mode')}: {i.get('email') or i.get('phone_label') or 'paired'}"
+            + (f", labels={i.get('labels')}" if i.get("labels") else "")
+            + ")"
+            for a, i in accounts.items()
+            if isinstance(i, dict)
+        ]
+        raise LookupError(f"Unknown account {target!r}. Connected accounts: {available}")
 
     def upsert_account(self, profile: AccountProfile, *, make_default: bool = False) -> AccountProfile:
         raw = self._load_raw()
@@ -210,12 +286,19 @@ class AccountStore:
             profile.profile_dir = str(acct_dir / "browser_profile")
         if not profile.cookies_file:
             profile.cookies_file = str(acct_dir / "cookies.json")
+        existing = accounts.get(slug) if isinstance(accounts.get(slug), dict) else {}
+        merged_labels = (
+            _normalize_labels(profile.labels)
+            if profile.labels
+            else _normalize_labels(existing.get("labels"))
+        )
         accounts[slug] = {
             "alias": slug,
             "mode": profile.mode,
             "pairing_method": profile.pairing_method,
             "email": profile.email,
             "phone_label": profile.phone_label,
+            "labels": merged_labels,
             "authuser": int(profile.authuser),
             "profile_dir": profile.profile_dir,
             "cookies_file": profile.cookies_file,
@@ -227,6 +310,8 @@ class AccountStore:
             raw["default_account"] = slug
         self._save_raw(raw)
         profile.alias = slug
+        profile.labels = merged_labels
+        profile.is_default = raw.get("default_account") == slug
         return profile
 
     def remove_account(self, account: str) -> dict[str, Any]:
@@ -237,20 +322,32 @@ class AccountStore:
             remaining = list(raw.get("accounts", {}).keys())
             raw["default_account"] = remaining[0] if remaining else None
         self._save_raw(raw)
-        return {"removed": prof.alias, "remaining_accounts": list(raw.get("accounts", {}).keys())}
+        return {
+            "removed": prof.alias,
+            "default_account": raw.get("default_account"),
+            "remaining_accounts": list(raw.get("accounts", {}).keys()),
+        }
 
     def save_cookies(self, profile: AccountProfile, cookies: list[dict[str, Any]]) -> Path:
         path = Path(profile.cookies_file)
         _atomic_write_json(path, cookies)
         return path
 
-    def _from_dict(self, alias: str, info: dict[str, Any]) -> AccountProfile:
+    def _from_dict(
+        self,
+        alias: str,
+        info: dict[str, Any],
+        *,
+        default_alias: str | None = None,
+    ) -> AccountProfile:
         return AccountProfile(
             alias=alias,
             mode=str(info.get("mode", "web") or "web"),
             pairing_method=str(info.get("pairing_method", "google_account") or "google_account"),
             email=str(info.get("email", "")),
             phone_label=str(info.get("phone_label", "")),
+            labels=_normalize_labels(info.get("labels")),
+            is_default=(alias == default_alias) if default_alias is not None else False,
             authuser=int(info.get("authuser", 0) or 0),
             profile_dir=str(info.get("profile_dir", "")),
             cookies_file=str(info.get("cookies_file", "")),
@@ -266,6 +363,7 @@ def register_local_account(
     alias: str = "archive",
     phone_label: str = "",
     email: str = "",
+    labels: list[str] | None = None,
     make_default: bool = False,
 ) -> dict[str, Any]:
     """Register a local-only account (for SMS Backup & Restore XML / Takeout archives)."""
@@ -275,6 +373,7 @@ def register_local_account(
         pairing_method="local",
         email=email.strip(),
         phone_label=phone_label.strip(),
+        labels=_normalize_labels(labels),
         last_verified_at=_now_iso(),
     )
     profile = store.upsert_account(profile, make_default=make_default)
@@ -288,6 +387,7 @@ def browser_login_google_messages(
     mode: str = "web",
     pairing_method: str = "google_account",
     phone_label: str = "",
+    labels: list[str] | None = None,
     authuser: int = 0,
     headless: bool = False,
     timeout_seconds: int = 240,
@@ -414,6 +514,7 @@ def browser_login_google_messages(
         pairing_method="fi" if mode == "fi" else pairing_method,
         email=detected_email,
         phone_label=phone_label.strip(),
+        labels=_normalize_labels(labels),
         authuser=int(authuser),
         profile_dir=str(profile_dir),
         cookies_file=str(store.accounts_dir / final_alias / "cookies.json"),

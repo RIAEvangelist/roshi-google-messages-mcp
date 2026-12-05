@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import base64
+import contextlib
+import io
 import json
+import os
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from gmessages_mcp.auth import AccountStore, register_local_account
+from gmessages_mcp import __version__, cli
+from gmessages_mcp.auth import AccountProfile, AccountStore, register_local_account
 from gmessages_mcp.client import GoogleMessagesClient
 from gmessages_mcp.exporter import export_conversation, resume_export
 from gmessages_mcp.policy import PolicyLockedError, PrivacyPolicy
@@ -293,16 +298,212 @@ class TestSafeguardedSendAndWatchEngine(unittest.TestCase):
         self.assertEqual(cancelled["status"], "cancelled")
 
 
+class TestMultiAccountManagementAndCLI(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.state_dir = self.root / "state"
+        self.store = AccountStore(self.state_dir)
+        register_local_account(
+            self.store,
+            alias="personal",
+            email="roshi@temple.org",
+            phone_label="Roshi Pixel",
+            make_default=True,
+        )
+        register_local_account(
+            self.store,
+            alias="office",
+            email="work@temple.org",
+            phone_label="Office Phone",
+            make_default=False,
+        )
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _run_cli(self, argv: list[str], env_extra: dict[str, str] | None = None) -> dict:
+        env = {"ROSHI_GMESSAGES_STATE_DIR": str(self.state_dir), "ROSHI_GMESSAGES_VAULT_DIR": str(self.root / "vault")}
+        if env_extra:
+            env.update(env_extra)
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=False):
+            # Ensure ROSHI_ACCOUNT / AGY_ACCOUNT are not leaking unless explicitly passed
+            if "ROSHI_ACCOUNT" not in (env_extra or {}):
+                os.environ.pop("ROSHI_ACCOUNT", None)
+            if "AGY_ACCOUNT" not in (env_extra or {}):
+                os.environ.pop("AGY_ACCOUNT", None)
+            with contextlib.redirect_stdout(buf):
+                code = cli.main(argv)
+        self.assertEqual(code, 0)
+        return json.loads(buf.getvalue())
+
+    def test_labels_persistence_lookup_and_safe_dict(self) -> None:
+        # Initial list exposes labels and is_default
+        listed = self.store.list_accounts()
+        by_alias = {a.alias: a.safe_dict() for a in listed}
+        self.assertEqual(by_alias["personal"]["labels"], [])
+        self.assertTrue(by_alias["personal"]["is_default"])
+        self.assertFalse(by_alias["office"]["is_default"])
+
+        # Add labels (deduplicated case-insensitively) and verify persistence on disk
+        updated = self.store.add_label("office", "Work")
+        self.assertEqual(updated.labels, ["Work"])
+        updated = self.store.add_label("office", "work")  # duplicate ignored
+        self.assertEqual(updated.labels, ["Work"])
+        updated = self.store.add_label("office", "OnCall")
+        self.assertEqual(updated.labels, ["Work", "OnCall"])
+
+        raw = json.loads((self.state_dir / "accounts.json").read_text(encoding="utf-8"))
+        self.assertEqual(raw["accounts"]["office"]["labels"], ["Work", "OnCall"])
+
+        # Lookup case-insensitively by alias, email, phone_label, and custom label
+        reloaded = AccountStore(self.state_dir)
+        self.assertEqual(reloaded.get_account("OFFICE").alias, "office")
+        self.assertEqual(reloaded.get_account("WORK@TEMPLE.ORG").alias, "office")
+        self.assertEqual(reloaded.get_account("office phone").alias, "office")
+        self.assertEqual(reloaded.get_account("work").alias, "office")
+        self.assertEqual(reloaded.get_account("oncall").alias, "office")
+
+        # Re-upserting without labels preserves existing labels
+        reloaded.upsert_account(AccountProfile(alias="office", mode="local", pairing_method="local", email="work@temple.org"))
+        self.assertEqual(reloaded.get_account("office").labels, ["Work", "OnCall"])
+
+        # Remove label case-insensitively
+        after_rm = reloaded.remove_label("work", "ONCALL")
+        self.assertEqual(after_rm.labels, ["Work"])
+        with self.assertRaises(LookupError):
+            reloaded.get_account("oncall")
+
+        # Empty label rejected
+        with self.assertRaises(ValueError):
+            reloaded.add_label("office", "   ")
+        with self.assertRaises(ValueError):
+            reloaded.remove_label("office", "")
+
+    def test_env_selection_roshi_account_and_agy_account(self) -> None:
+        self.store.add_label("office", "work")
+
+        # Fallback to default when neither env var is set
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ROSHI_ACCOUNT", None)
+            os.environ.pop("AGY_ACCOUNT", None)
+            self.assertEqual(self.store.get_account(None).alias, "personal")
+
+        # AGY_ACCOUNT selects by alias or custom label
+        with mock.patch.dict(os.environ, {"AGY_ACCOUNT": "work"}, clear=False):
+            os.environ.pop("ROSHI_ACCOUNT", None)
+            self.assertEqual(self.store.get_account(None).alias, "office")
+            # Explicit account argument overrides AGY_ACCOUNT
+            self.assertEqual(self.store.get_account("personal").alias, "personal")
+
+        # ROSHI_ACCOUNT takes precedence over AGY_ACCOUNT
+        with mock.patch.dict(os.environ, {"ROSHI_ACCOUNT": "personal", "AGY_ACCOUNT": "work"}, clear=False):
+            self.assertEqual(self.store.get_account(None).alias, "personal")
+
+        with mock.patch.dict(os.environ, {"ROSHI_ACCOUNT": "work", "AGY_ACCOUNT": "personal"}, clear=False):
+            self.assertEqual(self.store.get_account(None).alias, "office")
+
+    def test_set_default_and_remove_account(self) -> None:
+        self.store.add_label("office", "work")
+        prof = self.store.set_default_account("work")
+        self.assertEqual(prof.alias, "office")
+        self.assertTrue(prof.is_default)
+        self.assertEqual(self.store.get_default_alias(), "office")
+
+        listed = {a.alias: a.safe_dict() for a in self.store.list_accounts()}
+        self.assertTrue(listed["office"]["is_default"])
+        self.assertFalse(listed["personal"]["is_default"])
+
+        # Removing the default account promotes the remaining account
+        rem = self.store.remove_account("work")
+        self.assertEqual(rem["removed"], "office")
+        self.assertEqual(rem["default_account"], "personal")
+        self.assertEqual(rem["remaining_accounts"], ["personal"])
+        self.assertEqual(self.store.get_default_alias(), "personal")
+
+    def test_mcp_list_accounts_and_manage_accounts_tools(self) -> None:
+        from gmessages_mcp import server
+
+        with mock.patch.object(server, "store", self.store):
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("ROSHI_ACCOUNT", None)
+                os.environ.pop("AGY_ACCOUNT", None)
+
+                # list via manage_accounts
+                res_list = server.manage_accounts(action="list")
+                self.assertEqual(res_list["default_account"], "personal")
+                self.assertEqual(res_list["count"], 2)
+                self.assertTrue(all("labels" in a and "is_default" in a for a in res_list["accounts"]))
+
+                # add_label via list_accounts (backwards-compatible upgraded tool)
+                res_lbl = server.list_accounts(action="add_label", account="office", label="work")
+                self.assertEqual(res_lbl["labels"], ["work"])
+                self.assertEqual(res_lbl["account"]["labels"], ["work"])
+
+                # set_default via manage_accounts using custom label
+                res_def = server.manage_accounts(action="set_default", account="work")
+                self.assertEqual(res_def["default_account"], "office")
+                self.assertTrue(res_def["account"]["is_default"])
+
+                # remove_label via manage_accounts
+                res_unlbl = server.manage_accounts(action="remove_label", account="office", label="WORK")
+                self.assertEqual(res_unlbl["labels"], [])
+
+                # remove via list_accounts
+                res_rem = server.list_accounts(action="remove", account="office")
+                self.assertEqual(res_rem["removed"], "office")
+                self.assertEqual(res_rem["default_account"], "personal")
+
+                # Error handling
+                with self.assertRaises(ValueError):
+                    server.manage_accounts(action="add_label", account="personal")
+                with self.assertRaises(ValueError):
+                    server.manage_accounts(action="unknown_action")
+
+    def test_cli_accounts_commands(self) -> None:
+        # accounts list
+        out_list = self._run_cli(["accounts", "list"])
+        self.assertEqual(out_list["default_account"], "personal")
+        self.assertEqual(out_list["count"], 2)
+
+        # accounts label
+        out_lbl = self._run_cli(["accounts", "label", "office", "work"])
+        self.assertEqual(out_lbl["labels"], ["work"])
+        self.assertEqual(out_lbl["account"]["alias"], "office")
+
+        # accounts default (addressing by label!)
+        out_def = self._run_cli(["accounts", "default", "work"])
+        self.assertEqual(out_def["default_account"], "office")
+        self.assertTrue(out_def["account"]["is_default"])
+
+        # accounts list reports ROSHI_ACCOUNT / AGY_ACCOUNT env override
+        out_env = self._run_cli(["accounts", "list"], env_extra={"AGY_ACCOUNT": "personal"})
+        self.assertEqual(out_env["env_account"], "personal")
+
+        # accounts unlabel
+        out_unlbl = self._run_cli(["accounts", "unlabel", "office", "work"])
+        self.assertEqual(out_unlbl["labels"], [])
+
+        # accounts remove
+        out_rem = self._run_cli(["accounts", "remove", "office"])
+        self.assertEqual(out_rem["removed"], "office")
+        self.assertEqual(out_rem["default_account"], "personal")
+        self.assertEqual(out_rem["remaining_accounts"], ["personal"])
+
+
 class TestServerAndManifests(unittest.TestCase):
-    def test_mcp_server_registers_25_tools(self) -> None:
+    def test_mcp_server_registers_26_tools(self) -> None:
         from gmessages_mcp import server
 
         tools = list(server.mcp._tool_manager.list_tools())
-        self.assertEqual(len(tools), 25)
+        self.assertEqual(len(tools), 26)
         names = {t.name for t in tools}
         for required in (
             "messages_doctor",
             "connect_account",
+            "list_accounts",
+            "manage_accounts",
             "list_conversations",
             "search_messages",
             "import_sms_backup",
@@ -314,8 +515,10 @@ class TestServerAndManifests(unittest.TestCase):
         ):
             self.assertIn(required, names)
 
-    def test_all_manifests_valid_json(self) -> None:
+    def test_all_manifests_valid_json_and_v0_2_0(self) -> None:
         repo = Path(__file__).resolve().parent.parent
+        self.assertEqual(__version__, "0.2.0")
+        self.assertFalse((repo / "auth.json").exists())
         manifests = [
             "plugin.json",
             "mcp_config.json",
@@ -331,8 +534,17 @@ class TestServerAndManifests(unittest.TestCase):
         for rel in manifests:
             data = json.loads((repo / rel).read_text(encoding="utf-8"))
             self.assertIsInstance(data, dict)
+        for ver_rel in (
+            "plugin.json",
+            "server.json",
+            ".claude-plugin/plugin.json",
+            ".codex-plugin/plugin.json",
+        ):
+            data = json.loads((repo / ver_rel).read_text(encoding="utf-8"))
+            self.assertEqual(data["version"], "0.2.0", f"{ver_rel} version mismatch")
         server_json = json.loads((repo / "server.json").read_text(encoding="utf-8"))
         self.assertLessEqual(len(server_json["description"]), 100)
+        self.assertEqual(server_json["packages"][0]["version"], "0.2.0")
 
 
 if __name__ == "__main__":

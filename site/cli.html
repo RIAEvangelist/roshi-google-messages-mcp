@@ -18,7 +18,7 @@
         <a href="capabilities.html">Capabilities</a>
         <a href="workflows.html">Temple Friends</a>
         <a href="privacy.html">Privacy &amp; Vault</a>
-        <a href="tools.html">25 Tools</a>
+        <a href="tools.html">26 Tools</a>
         <a href="cli.html" aria-current="page">CLI &amp; Setup</a>
       </nav>
     </div>
@@ -43,7 +43,23 @@ cd roshi-google-messages-mcp
 .\gmessages-tool.ps1 auth login --alias personal --mode web</code></pre>
     </div>
 
-    <h2>2. Import Android SMS Backup &amp; Search Locally</h2>
+    <h2>2. Multi-Account Labels &amp; Cross-Host CLI Parity</h2>
+    <p>Works identically across <strong>Hermes</strong>, <strong>Claude Code</strong>, <strong>Codex</strong>, <strong>Antigravity</strong>, <strong>goose</strong>, <strong>VS Code</strong>, and standalone terminals. Select accounts by alias, email, phone label, custom label, or <code>ROSHI_ACCOUNT</code> / <code>AGY_ACCOUNT</code>.</p>
+    <div class="code-box">
+      <button class="copy-btn" data-copy-target="#cli-accounts">Copy</button>
+      <pre><code id="cli-accounts"># Manage paired accounts, custom labels, and defaults (or use .\gmessages-tool.ps1 on Windows)
+roshi-gmessages-cli accounts list
+roshi-gmessages-cli accounts label personal work
+roshi-gmessages-cli accounts default work
+roshi-gmessages-cli accounts unlabel personal work
+roshi-gmessages-cli accounts remove old_phone
+
+# Target a specific account per command via environment variable
+ROSHI_ACCOUNT=work roshi-gmessages-cli conversations
+AGY_ACCOUNT=personal roshi-gmessages-cli digest --since 24h</code></pre>
+    </div>
+
+    <h2>3. Import Android SMS Backup &amp; Search Locally</h2>
     <div class="code-box">
       <button class="copy-btn" data-copy-target="#cli-import">Copy</button>
       <pre><code id="cli-import">.\gmessages-tool.ps1 import-sms-backup "C:\Backups\sms-2026.xml"
@@ -51,7 +67,7 @@ cd roshi-google-messages-mcp
 .\gmessages-tool.ps1 export "Brother Kenji" --output "$HOME\GoogleMessagesExports\Kenji"</code></pre>
     </div>
 
-    <h2>3. Lock Privacy Policy &amp; Protect 2FA OTP Codes</h2>
+    <h2>4. Lock Privacy Policy &amp; Protect 2FA OTP Codes</h2>
     <div class="code-box">
       <button class="copy-btn" data-copy-target="#cli-lock">Copy</button>
       <pre><code id="cli-lock">.\gmessages-tool.ps1 policy preset-on otp

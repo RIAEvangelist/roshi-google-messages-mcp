@@ -16,15 +16,15 @@
 <p align="center">
   <a href="https://riaevangelist.github.io/roshi-google-messages-mcp/"><strong>Documentation Site</strong></a> &middot;
   <a href="https://riaevangelist.github.io/roshi-google-messages-mcp/workflows.html"><strong>Temple Friends Workflows</strong></a> &middot;
-  <a href="https://riaevangelist.github.io/roshi-google-messages-mcp/tools.html"><strong>25 MCP Tools Reference</strong></a> &middot;
+  <a href="https://riaevangelist.github.io/roshi-google-messages-mcp/tools.html"><strong>26 MCP Tools Reference</strong></a> &middot;
   <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp"><strong>GitHub Repository</strong></a>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.0-1A73E8" alt="Version 0.1.0">
+  <img src="https://img.shields.io/badge/version-0.2.0-1A73E8" alt="Version 0.2.0">
   <img src="https://img.shields.io/badge/python-%3E%3D3.10-4FC3F7?logo=python&logoColor=white" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/MCP-2.x%20stdio-4FC3F7" alt="MCP 2.x stdio">
-  <img src="https://img.shields.io/badge/Antigravity%20%7C%20Claude%20%7C%20Codex-plugin-1A73E8" alt="Multi-AI Plugin">
+  <img src="https://img.shields.io/badge/Hermes%20%7C%20Antigravity%20%7C%20Claude%20%7C%20Codex-plugin-1A73E8" alt="Multi-AI Plugin">
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-3A76F0" alt="Cross-platform">
   <img src="https://img.shields.io/badge/license-MIT-F5A623" alt="MIT License">
 </p>
@@ -67,7 +67,7 @@
 agy plugin install RIAEvangelist/roshi-google-messages-mcp
 ```
 
-Installs **all 25 MCP tools**, the **`roshi-google-messages-mcp` skill**, and **bundled safety rules**, bootstrapping an isolated Python environment automatically via [`bootstrap_mcp.py`](./bootstrap_mcp.py).
+Installs **all 26 MCP tools**, the **`roshi-google-messages-mcp` skill**, and **bundled safety rules**, bootstrapping an isolated Python environment automatically via [`bootstrap_mcp.py`](./bootstrap_mcp.py).
 
 ### Windows / macOS / Linux (local clone)
 
@@ -92,19 +92,30 @@ cd roshi-google-messages-mcp
 | AI Client / Environment | Integration | Setup |
 | --- | --- | --- |
 | **Google Antigravity** (App, CLI, IDE) | Native Plugin (MCP + Skill + Rules) | `agy plugin install RIAEvangelist/roshi-google-messages-mcp` |
+| **Nous Research Hermes / OpenClaw / goose** | Standard MCP 2.x stdio + full CLI parity | `command: "python"`, `args: ["bootstrap_mcp.py"]` or `roshi-gmessages-cli` |
 | **Claude Code & Claude Desktop** | Native Plugin (`.claude-plugin/`) or `uvx` | `claude mcp add roshi-google-messages-mcp -- uvx roshi-google-messages-mcp` |
 | **OpenAI Codex** (CLI & App) | Native Plugin (`.codex-plugin/`) or `uvx` | Add `[mcp_servers.roshi-google-messages-mcp]` to `~/.codex/config.toml` |
-| **Cursor / Windsurf / Zed / Gemini CLI** | Standard MCP 2.x stdio server | `command: "uvx"`, `args: ["roshi-google-messages-mcp"]` |
+| **VS Code / GitHub Copilot / Cursor / Windsurf / Zed** | `.vscode/mcp.json` or MCP 2.x stdio server | `command: "uvx"`, `args: ["roshi-google-messages-mcp"]` |
 | **Docker / Glama** | Containerized MCP stdio image | `docker build -t roshi-google-messages-mcp .` |
-| **Standalone CLI (No AI required)** | PowerShell / Python CLI | `.\gmessages-tool.ps1 <cmd>` or `roshi-gmessages-cli <cmd>` |
+| **Standalone CLI (No AI required)** | Cross-host PowerShell / Python CLI | `.\gmessages-tool.ps1 <cmd>` or `roshi-gmessages-cli <cmd>` |
 
 ---
 
-## MCP Tool Surface (25 Tools)
+## Multi-Account Management & Env Selection
+
+Pair multiple phones/accounts (personal, work, Google Fi, offline XML archives) and address any of them by **alias, email, phone label, or custom label** (case-insensitive):
+
+- **MCP tools**: `manage_accounts` (and backwards-compatible `list_accounts`) support `action="list"`, `"set_default"`, `"add_label"`, `"remove_label"`, and `"remove"`, returning `labels` and `is_default` on every account.
+- **Environment selection**: Set `ROSHI_ACCOUNT=<alias-or-label>` or `AGY_ACCOUNT=<alias-or-label>` (takes precedence over the saved default when `account` is omitted; works identically across Hermes, Claude Code, Codex, Antigravity, goose, VS Code, and CLI scripts).
+- **CLI parity**: `roshi-gmessages-cli accounts list | default <account> | label <account> <label> | unlabel <account> <label> | remove <account>`.
+
+---
+
+## MCP Tool Surface (26 Tools)
 
 | Category | Tools |
 | --- | --- |
-| **Diagnostics & Multi-Account Pairing** | `messages_doctor`, `connect_account`, `list_accounts` |
+| **Diagnostics & Multi-Account Pairing** | `messages_doctor`, `connect_account`, `list_accounts`, `manage_accounts` |
 | **Conversations, Contacts, Search & Digest** | `list_conversations`, `get_conversation`, `get_messages`, `search_messages`, `get_unread_digest`, `list_contacts`, `extract_attachment` |
 | **Vault Sync, XML/Takeout Import & Export** | `sync_conversations`, `import_sms_backup`, `import_takeout`, `export_conversation`, `resume_export` |
 | **Safeguarded SMS/MMS/RCS Send & Actions** | `send_message`, `manage_reaction`, `manage_conversation` |
@@ -116,9 +127,16 @@ cd roshi-google-messages-mcp
 ## Standalone CLI Quick Reference
 
 ```powershell
-# Diagnostics & pair with messages.google.com/web
+# Diagnostics, pairing & unified multi-account management (works identically via roshi-gmessages-cli)
 .\gmessages-tool.ps1 doctor
 .\gmessages-tool.ps1 auth login --alias personal --mode web
+.\gmessages-tool.ps1 accounts list
+.\gmessages-tool.ps1 accounts label personal work
+.\gmessages-tool.ps1 accounts default work
+.\gmessages-tool.ps1 accounts unlabel personal work
+.\gmessages-tool.ps1 accounts remove old_phone
+# Or select an account per-shell/per-command with ROSHI_ACCOUNT or AGY_ACCOUNT:
+$env:ROSHI_ACCOUNT = "work"; .\gmessages-tool.ps1 conversations
 
 # Sync, import Android SMS Backup XML, search with ±2 context, and export HTML gallery
 .\gmessages-tool.ps1 sync --all

@@ -15,6 +15,7 @@ Local-first SMS, MMS & RCS MCP server for Roshi and friends of the temple:
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -138,6 +139,7 @@ def connect_account(
     pairing_method: str = "google_account",
     phone_label: str = "",
     email: str = "",
+    labels: list[str] | None = None,
     authuser: int = 0,
     headless: bool = False,
     make_default: bool = True,
@@ -151,6 +153,7 @@ def connect_account(
             alias=alias,
             phone_label=phone_label,
             email=email,
+            labels=labels,
             make_default=make_default,
         )
     if m in ("web", "fi"):
@@ -160,6 +163,7 @@ def connect_account(
             mode=m,
             pairing_method=pairing_method,
             phone_label=phone_label,
+            labels=labels,
             authuser=authuser,
             headless=headless,
             timeout_seconds=timeout_seconds,
@@ -168,11 +172,73 @@ def connect_account(
     raise ValueError(f"Unsupported mode {mode!r}. Use 'web', 'fi', or 'local'.")
 
 
+def _handle_account_action(
+    action: str = "list",
+    account: str | None = None,
+    label: str | None = None,
+) -> dict[str, Any]:
+    """Shared implementation for `list_accounts` and `manage_accounts`."""
+    act = (action or "list").strip().lower()
+    if act == "list":
+        accounts = store.list_accounts()
+        env_account = (os.environ.get("ROSHI_ACCOUNT") or "").strip() or (
+            os.environ.get("AGY_ACCOUNT") or ""
+        ).strip() or None
+        return {
+            "default_account": store.get_default_alias(),
+            "env_account": env_account,
+            "count": len(accounts),
+            "accounts": [a.safe_dict() for a in accounts],
+        }
+    if act == "set_default":
+        if not account:
+            raise ValueError("Provide `account` alias, email, phone label, or custom label to set as default.")
+        prof = store.set_default_account(account)
+        return {"default_account": prof.alias, "account": prof.safe_dict()}
+    if act == "add_label":
+        if not account or not label:
+            raise ValueError("Provide both `account` and `label` for action='add_label'.")
+        prof = store.add_label(account, label)
+        return {"account": prof.safe_dict(), "labels": list(prof.labels)}
+    if act == "remove_label":
+        if not account or not label:
+            raise ValueError("Provide both `account` and `label` for action='remove_label'.")
+        prof = store.remove_label(account, label)
+        return {"account": prof.safe_dict(), "labels": list(prof.labels)}
+    if act == "remove":
+        if not account:
+            raise ValueError("Provide `account` alias, email, phone label, or custom label to remove.")
+        return store.remove_account(account)
+    raise ValueError(
+        f"Unsupported action {action!r}. Use 'list', 'set_default', 'add_label', 'remove_label', or 'remove'."
+    )
+
+
+def _resolve_vault_account(account: str | None) -> str | None:
+    """Resolve custom label / alias / ROSHI_ACCOUNT / AGY_ACCOUNT to a stored account alias when possible."""
+    if account is not None and account.strip():
+        try:
+            return store.get_account(account).alias
+        except LookupError:
+            return account.strip()
+    env_account = (os.environ.get("ROSHI_ACCOUNT") or "").strip() or (
+        os.environ.get("AGY_ACCOUNT") or ""
+    ).strip()
+    if env_account:
+        try:
+            return store.get_account(env_account).alias
+        except LookupError:
+            return env_account
+    return None
+
+
 @mcp.tool(
     title="List or Manage Paired Accounts",
     description=(
-        "List connected Google Messages accounts (safe metadata only — never exposes cookies or secrets), "
-        "switch the default account (`action='set_default'`), or disconnect an account (`action='remove'`)."
+        "List connected Google Messages accounts (safe metadata only — includes `labels` and `is_default`, "
+        "never exposes cookies or secrets), switch the default account (`action='set_default'`), "
+        "manage custom labels (`action='add_label'` / `action='remove_label'`), or disconnect an account (`action='remove'`). "
+        "Supports `ROSHI_ACCOUNT` / `AGY_ACCOUNT` env selection and lookup by alias, email, phone label, or custom label."
     ),
     annotations=ToolAnnotations(
         title="List or Manage Paired Accounts",
@@ -182,24 +248,38 @@ def connect_account(
         open_world_hint=False,
     ),
 )
-def list_accounts(action: str = "list", account: str | None = None) -> dict[str, Any]:
-    """List, switch default, or remove paired Google Messages accounts."""
-    act = action.strip().lower()
-    if act == "list":
-        return {
-            "default_account": store.get_default_alias(),
-            "accounts": [a.safe_dict() for a in store.list_accounts()],
-        }
-    if act == "set_default":
-        if not account:
-            raise ValueError("Provide `account` alias to set as default.")
-        prof = store.set_default_account(account)
-        return {"default_account": prof.alias, "account": prof.safe_dict()}
-    if act == "remove":
-        if not account:
-            raise ValueError("Provide `account` alias to remove.")
-        return store.remove_account(account)
-    raise ValueError(f"Unsupported action {action!r}. Use 'list', 'set_default', or 'remove'.")
+def list_accounts(
+    action: str = "list",
+    account: str | None = None,
+    label: str | None = None,
+) -> dict[str, Any]:
+    """List, label, switch default, or remove paired Google Messages accounts."""
+    return _handle_account_action(action=action, account=account, label=label)
+
+
+@mcp.tool(
+    title="Manage Paired Accounts",
+    description=(
+        "Unified multi-account management across Roshi MCPs: `list` connected Google Messages accounts "
+        "(with `labels` and `is_default`), switch default (`set_default`), add/remove custom labels "
+        "(`add_label`, `remove_label`), or disconnect (`remove`). Accounts can be addressed by alias, "
+        "email, phone label, custom label, or via `ROSHI_ACCOUNT` / `AGY_ACCOUNT`."
+    ),
+    annotations=ToolAnnotations(
+        title="Manage Paired Accounts",
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=False,
+    ),
+)
+def manage_accounts(
+    action: str = "list",
+    account: str | None = None,
+    label: str | None = None,
+) -> dict[str, Any]:
+    """Unified alias for listing, labeling, switching default, and removing Google Messages accounts."""
+    return _handle_account_action(action=action, account=account, label=label)
 
 
 # ----------------------------------------------------------------------
@@ -235,8 +315,9 @@ def list_conversations(
     src = source.strip().lower()
     if src == "live":
         return client.list_conversations_live(account=account, search=search, limit=limit)
+    resolved_account = _resolve_vault_account(account)
     cached = vault.list_conversations(
-        account=account,
+        account=resolved_account,
         search=search,
         unread_only=unread_only,
         groups_only=groups_only,
@@ -263,9 +344,10 @@ def list_conversations(
 )
 def get_conversation(conversation: str, account: str | None = None) -> dict[str, Any]:
     """Resolve and inspect one conversation thread."""
-    conv = vault.resolve_conversation(conversation, account=account)
+    resolved_account = _resolve_vault_account(account)
+    conv = vault.resolve_conversation(conversation, account=resolved_account)
     if not conv:
-        policy.ensure_conversation_allowed(conversation, account=account)
+        policy.ensure_conversation_allowed(conversation, account=resolved_account)
         raise LookupError(f"Conversation {conversation!r} not found in local vault.")
     return {
         **conv,
@@ -309,7 +391,7 @@ def get_messages(
         client.sync_conversation(conversation, account=account, max_messages=max(limit, 100))
     return vault.get_messages(
         conversation=conversation,
-        account=account,
+        account=_resolve_vault_account(account),
         since=since,
         until=until,
         sender=sender,
@@ -353,7 +435,7 @@ def search_messages(
     """Search across all local Google Messages threads with anti-oracle privacy filtering."""
     hits = vault.search_messages(
         query=query,
-        account=account,
+        account=_resolve_vault_account(account),
         conversation=conversation,
         sender=sender,
         protocol=protocol,
@@ -388,10 +470,15 @@ def get_unread_digest(
     limit_per_conversation: int = 10,
 ) -> dict[str, Any]:
     """Return a calm unread SMS/MMS/RCS digest."""
+    resolved_account = _resolve_vault_account(account)
     if sync_first:
-        client.sync_all_conversations(account=account, all_accounts=(account is None), download_media=False)
+        client.sync_all_conversations(
+            account=account,
+            all_accounts=(resolved_account is None),
+            download_media=False,
+        )
     return vault.get_unread_digest(
-        account=account,
+        account=resolved_account,
         since=since,
         limit_per_conversation=limit_per_conversation,
     )
@@ -414,7 +501,7 @@ def list_contacts(
     limit: int = 200,
 ) -> dict[str, Any]:
     """List vaulted contacts with privacy ignore and redaction enforcement."""
-    items = vault.list_contacts(account=account, search=search, limit=limit)
+    items = vault.list_contacts(account=_resolve_vault_account(account), search=search, limit=limit)
     return {"count": len(items), "contacts": items}
 
 
@@ -439,7 +526,7 @@ def extract_attachment(
     destination: str | None = None,
 ) -> dict[str, Any]:
     """Extract one vaulted MMS/RCS attachment with SHA-256 metadata."""
-    rec = vault.get_attachment_record(message_id, attachment_index, account=account)
+    rec = vault.get_attachment_record(message_id, attachment_index, account=_resolve_vault_account(account))
     if not rec:
         raise LookupError(f"No vaulted attachment found for message_id={message_id!r}, index={attachment_index}.")
     if policy.is_account_ignored(rec["account"]) or policy.is_conversation_ignored(rec["conversation_id"]):
@@ -592,7 +679,7 @@ def export_conversation(
     return run_export_conversation(
         vault=vault,
         conversation=conversation,
-        account=account,
+        account=_resolve_vault_account(account),
         output_dir=output_dir,
         since=since,
         until=until,

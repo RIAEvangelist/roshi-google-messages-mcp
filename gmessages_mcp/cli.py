@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from typing import Any
@@ -43,7 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("doctor", help="Diagnose browser, ADB, accounts, vault, privacy lock, and watcher")
 
     # auth
-    p_auth = sub.add_parser("auth", help="Manage paired Google Messages accounts")
+    p_auth = sub.add_parser("auth", help="Pair or manage Google Messages accounts")
     auth_sub = p_auth.add_subparsers(dest="auth_cmd", required=True)
     p_login = auth_sub.add_parser("login", help="Pair a Google Messages for Web / Fi / local account")
     p_login.add_argument("--alias", default="personal")
@@ -51,6 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_login.add_argument("--pairing", choices=["google_account", "qr"], default="google_account")
     p_login.add_argument("--phone-label", default="")
     p_login.add_argument("--email", default="")
+    p_login.add_argument("--label", action="append", dest="labels", default=[])
     p_login.add_argument("--authuser", type=int, default=0)
     p_login.add_argument("--headless", action="store_true")
     p_login.add_argument("--timeout", type=int, default=240)
@@ -59,6 +61,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_def.add_argument("account")
     p_rem = auth_sub.add_parser("remove", help="Disconnect an account")
     p_rem.add_argument("account")
+
+    # accounts (unified multi-account CLI parity across Roshi MCPs)
+    p_accts = sub.add_parser("accounts", help="List, label, switch default, or remove paired accounts")
+    accts_sub = p_accts.add_subparsers(dest="accounts_cmd", required=True)
+    accts_sub.add_parser("list", help="List paired accounts with labels and default status")
+    p_acct_def = accts_sub.add_parser("default", help="Set the default account by alias, email, phone label, or custom label")
+    p_acct_def.add_argument("account")
+    p_acct_lbl = accts_sub.add_parser("label", help="Add a custom label to a paired account")
+    p_acct_lbl.add_argument("account")
+    p_acct_lbl.add_argument("label")
+    p_acct_unlbl = accts_sub.add_parser("unlabel", help="Remove a custom label from a paired account")
+    p_acct_unlbl.add_argument("account")
+    p_acct_unlbl.add_argument("label")
+    p_acct_rem = accts_sub.add_parser("remove", help="Disconnect/remove a paired account")
+    p_acct_rem.add_argument("account")
 
     # conversations
     p_convs = sub.add_parser("conversations", help="List SMS/MMS/RCS conversations")
@@ -241,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
                         alias=args.alias,
                         phone_label=args.phone_label,
                         email=args.email,
+                        labels=args.labels or None,
                         make_default=True,
                     )
                 )
@@ -252,6 +270,7 @@ def main(argv: list[str] | None = None) -> int:
                         mode=args.mode,
                         pairing_method=args.pairing,
                         phone_label=args.phone_label,
+                        labels=args.labels or None,
                         authuser=args.authuser,
                         headless=args.headless,
                         timeout_seconds=args.timeout,
@@ -259,15 +278,49 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 )
         elif args.auth_cmd == "list":
+            accounts = store.list_accounts()
+            env_account = (os.environ.get("ROSHI_ACCOUNT") or "").strip() or (
+                os.environ.get("AGY_ACCOUNT") or ""
+            ).strip() or None
             _print_json(
                 {
                     "default_account": store.get_default_alias(),
-                    "accounts": [a.safe_dict() for a in store.list_accounts()],
+                    "env_account": env_account,
+                    "count": len(accounts),
+                    "accounts": [a.safe_dict() for a in accounts],
                 }
             )
         elif args.auth_cmd == "default":
-            _print_json(store.set_default_account(args.account).safe_dict())
+            prof = store.set_default_account(args.account)
+            _print_json({"default_account": prof.alias, "account": prof.safe_dict()})
         elif args.auth_cmd == "remove":
+            _print_json(store.remove_account(args.account))
+        return 0
+
+    if args.cmd == "accounts":
+        if args.accounts_cmd == "list":
+            accounts = store.list_accounts()
+            env_account = (os.environ.get("ROSHI_ACCOUNT") or "").strip() or (
+                os.environ.get("AGY_ACCOUNT") or ""
+            ).strip() or None
+            _print_json(
+                {
+                    "default_account": store.get_default_alias(),
+                    "env_account": env_account,
+                    "count": len(accounts),
+                    "accounts": [a.safe_dict() for a in accounts],
+                }
+            )
+        elif args.accounts_cmd == "default":
+            prof = store.set_default_account(args.account)
+            _print_json({"default_account": prof.alias, "account": prof.safe_dict()})
+        elif args.accounts_cmd == "label":
+            prof = store.add_label(args.account, args.label)
+            _print_json({"account": prof.safe_dict(), "labels": list(prof.labels)})
+        elif args.accounts_cmd == "unlabel":
+            prof = store.remove_label(args.account, args.label)
+            _print_json({"account": prof.safe_dict(), "labels": list(prof.labels)})
+        elif args.accounts_cmd == "remove":
             _print_json(store.remove_account(args.account))
         return 0
 

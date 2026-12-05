@@ -14,6 +14,10 @@ Calm, local-first **SMS, MMS & RCS** messaging for **Google Messages** (`message
   - `mode="web"` *(primary live mode)*: Opens an isolated Chrome/Edge profile at `~/.roshi-google-messages-mcp/accounts/<alias>/browser_profile` on `messages.google.com/web` so the user can pair via **Google Account** (emoji tap on phone) or **QR Code device pairing**.
   - `mode="fi"`: Pairs **Google Fi Sync** on `messages.google.com/web` (syncs SMS/MMS even when the phone is off).
   - `mode="local"`: Registers an offline archive-only account for zero-browser **SMS Backup & Restore XML** or **Google Takeout** imports.
+- **Unified multi-account management (`manage_accounts` / `list_accounts`)**:
+  - Actions: `list`, `set_default`, `add_label`, `remove_label`, `remove`. Every account entry exposes `labels` and `is_default`.
+  - Address any account case-insensitively by **alias, email, phone label, or custom label** (e.g., `"work"`, `"personal"`).
+  - **Environment selection**: When `account` is omitted, `ROSHI_ACCOUNT` (or `AGY_ACCOUNT`) is checked before the saved default account — giving full cross-host parity across **Hermes, Claude Code, Codex, Antigravity, goose, VS Code**, and standalone CLI (`roshi-gmessages-cli accounts list|default|label|unlabel|remove`).
 
 ## 2. Read, Search & Calm Unread Digests
 

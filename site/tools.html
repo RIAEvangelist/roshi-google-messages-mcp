@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>25 MCP Tools — Roshi's Google Messages MCP</title>
+  <title>26 MCP Tools — Roshi's Google Messages MCP</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -18,7 +18,7 @@
         <a href="capabilities.html">Capabilities</a>
         <a href="workflows.html">Temple Friends</a>
         <a href="privacy.html">Privacy &amp; Vault</a>
-        <a href="tools.html" aria-current="page">25 Tools</a>
+        <a href="tools.html" aria-current="page">26 Tools</a>
         <a href="cli.html">CLI &amp; Setup</a>
       </nav>
     </div>
@@ -26,7 +26,7 @@
 
   <main>
     <span class="eyebrow">MCP Tool Reference</span>
-    <h1>All 25 MCP Tools</h1>
+    <h1>All 26 MCP Tools</h1>
     <input id="tool-filter" class="filter-input" type="search" placeholder="Filter tools by name, category, or keyword...">
 
     <table>
@@ -36,7 +36,8 @@
       <tbody>
         <tr data-tool-row><td><code>messages_doctor</code></td><td>Diagnostics</td><td>Inspect browser availability, ADB, paired accounts, vault stats, privacy lock, and Roshi suite status.</td></tr>
         <tr data-tool-row><td><code>connect_account</code></td><td>Auth</td><td>Pair <code>messages.google.com/web</code> (Google Account or QR code), Google Fi Sync, or local archive account.</td></tr>
-        <tr data-tool-row><td><code>list_accounts</code></td><td>Auth</td><td>List paired accounts (safe metadata only), switch default account, or disconnect an account.</td></tr>
+        <tr data-tool-row><td><code>list_accounts</code></td><td>Auth</td><td>List paired accounts (with <code>labels</code> and <code>is_default</code>), switch default, add/remove custom labels, or disconnect an account.</td></tr>
+        <tr data-tool-row><td><code>manage_accounts</code></td><td>Auth</td><td>Unified Roshi MCP account manager (<code>list</code>, <code>set_default</code>, <code>add_label</code>, <code>remove_label</code>, <code>remove</code>); honors <code>ROSHI_ACCOUNT</code> / <code>AGY_ACCOUNT</code> and label lookup.</td></tr>
         <tr data-tool-row><td><code>list_conversations</code></td><td>Read</td><td>List SMS/MMS/RCS threads from vault or live web with search, unread, group, and archive filters.</td></tr>
         <tr data-tool-row><td><code>get_conversation</code></td><td>Read</td><td>Inspect metadata, participants, phone numbers, and counts for a thread.</td></tr>
         <tr data-tool-row><td><code>get_messages</code></td><td>Read</td><td>Read conversation messages with inclusive dates, protocol (SMS/MMS/RCS), sender, media filter, and optional sync.</td></tr>
