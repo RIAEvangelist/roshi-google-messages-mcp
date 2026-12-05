@@ -493,17 +493,18 @@ class TestMultiAccountManagementAndCLI(unittest.TestCase):
 
 
 class TestServerAndManifests(unittest.TestCase):
-    def test_mcp_server_registers_26_tools(self) -> None:
+    def test_mcp_server_registers_27_tools(self) -> None:
         from gmessages_mcp import server
 
         tools = list(server.mcp._tool_manager.list_tools())
-        self.assertEqual(len(tools), 26)
+        self.assertEqual(len(tools), 27)
         names = {t.name for t in tools}
         for required in (
             "messages_doctor",
             "connect_account",
             "list_accounts",
             "manage_accounts",
+            "manage_hosting",
             "list_conversations",
             "search_messages",
             "import_sms_backup",

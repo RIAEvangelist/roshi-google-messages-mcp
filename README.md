@@ -23,11 +23,28 @@
 <p align="center">
   <img src="https://img.shields.io/badge/version-0.2.0-1A73E8" alt="Version 0.2.0">
   <img src="https://img.shields.io/badge/python-%3E%3D3.10-4FC3F7?logo=python&logoColor=white" alt="Python 3.10+">
-  <img src="https://img.shields.io/badge/MCP-2.x%20stdio-4FC3F7" alt="MCP 2.x stdio">
-  <img src="https://img.shields.io/badge/Hermes%20%7C%20Antigravity%20%7C%20Claude%20%7C%20Codex-plugin-1A73E8" alt="Multi-AI Plugin">
+  <img src="https://img.shields.io/badge/MCP-2.x%20stdio%20%2B%20HTTP-4FC3F7" alt="MCP 2.x stdio + HTTP">
+  <img src="https://img.shields.io/badge/Hermes%20%7C%20Antigravity%20%7C%20Claude%20%7C%20Codex%20%7C%20VS%20Code-plugin-1A73E8" alt="Multi-AI Plugin">
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-3A76F0" alt="Cross-platform">
   <img src="https://img.shields.io/badge/license-MIT-F5A623" alt="MIT License">
+  <a href="https://pypi.org/project/roshi-google-messages-mcp/"><img src="https://img.shields.io/pypi/v/roshi-google-messages-mcp?color=00897B&label=PyPI" alt="PyPI"></a>
+  <a href="https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.RIAEvangelist/roshi-google-messages-mcp"><img src="https://img.shields.io/badge/MCP%20Registry-listed-38bdf8" alt="Official MCP Registry"></a>
 </p>
+
+<p align="center">
+  <strong>Directories &amp; Registries:</strong>
+  <a href="https://pypi.org/project/roshi-google-messages-mcp/"><strong>PyPI</strong></a> &middot;
+  <a href="https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.RIAEvangelist/roshi-google-messages-mcp"><strong>Official MCP Registry</strong></a> &middot;
+  <a href="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-google-messages-mcp"><strong>Glama Directory</strong></a>
+</p>
+
+<p align="center">
+  <a href="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-google-messages-mcp">
+    <img width="380" height="200" src="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-google-messages-mcp/badge" alt="Roshi's Google Messages MCP on Glama" />
+  </a>
+</p>
+
+> **100% Local-First Software:** Installed and run locally on **your own machine, device, or private server** — never a cloud SaaS. All data, vaults, and credentials remain on hardware you control (defaults to `local_only`; optional Bearer-authenticated Intranet/LAN hosting is opt-in).
 
 ---
 
@@ -205,3 +222,19 @@ MIT — see [LICENSE](./LICENSE).
   }
   ```
 - **Official MCP Registry / GitHub MCP Registry / PyPI:** `io.github.RIAEvangelist/roshi-google-messages-mcp` (`pip install roshi-google-messages-mcp`)
+
+### Local-Only / Intranet (LAN) Hosting & Sanctuary Status Dashboard (`https://roshi.messages.local/`)
+
+- **Local-Only by Default:** Runs over `stdio` MCP by default with hosting locked strictly to `local_only` (`127.0.0.1`).
+- **Sanctuary Status & Hosting Dashboard:** Visit `https://roshi.messages.local/` (or manage from [Roshi Server Manager](https://roshi.servers.local/)) to view safe account/privacy/vault readiness, toggle **Local Only / Intranet (LAN)** access, reveal/rotate the Bearer token (`rsh_...`, local loopback reveal only), and view multi-device connect instructions.
+- **MCP Tool:** `manage_hosting(action="status"|"enable_intranet"|"disable_intranet"|"start"|"stop"|"rotate_token", require_auth=True)`
+- **CLI Commands:**
+  ```bash
+  roshi-gmessages-cli hosting status
+  roshi-gmessages-cli hosting start
+  roshi-gmessages-cli hosting enable-intranet
+  roshi-gmessages-cli hosting disable-intranet
+  roshi-gmessages-cli hosting rotate-token
+  roshi-gmessages-cli hosting serve --mcp-http   # optional Streamable HTTP MCP (/mcp) for LAN clients
+  ```
+- **Security:** Enabling `intranet` mode auto-generates a `rsh_...` Bearer token stored privately in `~/.roshi-google-messages-mcp/hosting.json` (`0600` on POSIX), requires `Authorization: Bearer <token>` on all non-loopback `/api/v1/hosting` requests, never leaks raw tokens in status outputs, and syncs exposure with `https://roshi.servers.local/`.

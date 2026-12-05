@@ -23,6 +23,7 @@ from .auth import (
 )
 from .client import GoogleMessagesClient
 from .exporter import export_conversation, resume_export
+from .hosting import DEFAULT_MCP_HTTP_PORT, DEFAULT_PORT, get_hosting_manager
 from .policy import PrivacyPolicy
 from .vault import MessagesVault
 from .watcher import MessagesWatchEngine
@@ -217,6 +218,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_scancel.add_argument("job_id")
     p_sproc = s_sub.add_parser("process", help="Dispatch due scheduled messages now")
     p_sproc.add_argument("--dry-run", action="store_true")
+
+    # hosting (Local-Only / Intranet LAN Sanctuary Dashboard & Streamable HTTP MCP)
+    p_host = sub.add_parser("hosting", help="Manage Local-Only / Intranet (LAN) hosting, Sanctuary Dashboard, and Streamable HTTP MCP")
+    h_sub = p_host.add_subparsers(dest="h_cmd", required=True)
+    h_sub.add_parser("status", help="Show safe hosting status (masked token preview only)")
+    p_hstart = h_sub.add_parser("start", help="Start the Sanctuary Status & Hosting Dashboard server")
+    p_hstart.add_argument("--port", type=int, default=None, help=f"Dashboard port (default {DEFAULT_PORT})")
+    p_hstart.add_argument("--foreground", action="store_true", help="Run in foreground instead of detached background")
+    h_sub.add_parser("stop", help="Stop the Sanctuary Status & Hosting Dashboard server")
+    p_hen = h_sub.add_parser("enable-intranet", help="Enable opt-in Intranet (LAN) access with Bearer token auth")
+    p_hen.add_argument("--no-auth", action="store_true", help="Disable Bearer auth (not recommended)")
+    p_hen.add_argument("--port", type=int, default=None, help=f"Optional port override (default {DEFAULT_PORT})")
+    h_sub.add_parser("disable-intranet", help="Switch back to strictly local_only (127.0.0.1)")
+    h_sub.add_parser("rotate-token", help="Rotate the Intranet Bearer token (rsh_...)")
+    p_hserve = h_sub.add_parser("serve", help="Run the Sanctuary Dashboard (or Streamable HTTP MCP with --mcp-http) in foreground")
+    p_hserve.add_argument("--port", type=int, default=None, help=f"Dashboard port (default {DEFAULT_PORT})")
+    p_hserve.add_argument("--mcp-http", action="store_true", help="Also run MCP over Streamable HTTP for remote LAN clients")
+    p_hserve.add_argument("--mcp-port", type=int, default=None, help=f"Streamable HTTP MCP port (default {DEFAULT_MCP_HTTP_PORT})")
+    p_hserve.add_argument("--mcp-path", default="/mcp", help="Streamable HTTP MCP mount path (default /mcp)")
+    p_hmcp = h_sub.add_parser("serve-mcp-http", help="Run MCP server over Streamable HTTP transport")
+    p_hmcp.add_argument("--port", type=int, default=None, help=f"Streamable HTTP MCP port (default {DEFAULT_MCP_HTTP_PORT})")
+    p_hmcp.add_argument("--dashboard-port", type=int, default=None, help=f"Dashboard port (default {DEFAULT_PORT})")
+    p_hmcp.add_argument("--path", default="/mcp", help="Streamable HTTP MCP mount path (default /mcp)")
+    p_hmcp.add_argument("--no-dashboard", action="store_true", help="Do not start companion Sanctuary Dashboard")
+
+    p_smcp = sub.add_parser("serve-mcp-http", help="Run MCP server over Streamable HTTP transport (alias for hosting serve-mcp-http)")
+    p_smcp.add_argument("--port", type=int, default=None, help=f"Streamable HTTP MCP port (default {DEFAULT_MCP_HTTP_PORT})")
+    p_smcp.add_argument("--dashboard-port", type=int, default=None, help=f"Dashboard port (default {DEFAULT_PORT})")
+    p_smcp.add_argument("--path", default="/mcp", help="Streamable HTTP MCP mount path (default /mcp)")
+    p_smcp.add_argument("--no-dashboard", action="store_true", help="Do not start companion Sanctuary Dashboard")
 
     return parser
 
@@ -514,6 +545,67 @@ def main(argv: list[str] | None = None) -> int:
             _print_json(watcher.cancel_scheduled(args.job_id))
         elif args.s_cmd == "process":
             _print_json(watcher.process_outbox(dry_run=args.dry_run))
+        return 0
+
+    if args.cmd == "hosting":
+        mgr = get_hosting_manager()
+        if args.h_cmd == "status":
+            _print_json(mgr.status())
+            return 0
+        if args.h_cmd == "enable-intranet":
+            _print_json(mgr.enable_intranet(require_auth=not args.no_auth, port=args.port))
+            return 0
+        if args.h_cmd == "disable-intranet":
+            _print_json(mgr.disable_intranet())
+            return 0
+        if args.h_cmd == "rotate-token":
+            _print_json(mgr.rotate_token())
+            return 0
+        if args.h_cmd == "stop":
+            _print_json(mgr.stop())
+            return 0
+        if args.h_cmd == "start":
+            if args.foreground:
+                mgr.serve_forever(port=args.port)
+                return 0
+            _print_json(mgr.start_background_process(port=args.port))
+            return 0
+        if args.h_cmd == "serve":
+            if args.mcp_http:
+                from .server import mcp
+
+                mgr.serve_mcp_http(
+                    mcp,
+                    port=args.mcp_port,
+                    dashboard_port=args.port,
+                    streamable_http_path=args.mcp_path,
+                    start_dashboard=True,
+                )
+            else:
+                mgr.serve_forever(port=args.port)
+            return 0
+        if args.h_cmd == "serve-mcp-http":
+            from .server import mcp
+
+            mgr.serve_mcp_http(
+                mcp,
+                port=args.port,
+                dashboard_port=args.dashboard_port,
+                streamable_http_path=args.path,
+                start_dashboard=not args.no_dashboard,
+            )
+            return 0
+
+    if args.cmd == "serve-mcp-http":
+        from .server import mcp
+
+        get_hosting_manager().serve_mcp_http(
+            mcp,
+            port=args.port,
+            dashboard_port=args.dashboard_port,
+            streamable_http_path=args.path,
+            start_dashboard=not args.no_dashboard,
+        )
         return 0
 
     return 0

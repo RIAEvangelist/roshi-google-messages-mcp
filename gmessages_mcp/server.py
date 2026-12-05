@@ -33,6 +33,7 @@ from .auth import (
 from .client import GoogleMessagesClient
 from .exporter import export_conversation as run_export_conversation
 from .exporter import resume_export as run_resume_export
+from .hosting import get_hosting_manager
 from .policy import PrivacyPolicy
 from .vault import MessagesVault
 from .watcher import MessagesWatchEngine
@@ -1146,19 +1147,70 @@ def manage_scheduled_messages(
 
 
 
+@mcp.tool(
+    title="Manage Local / Intranet Hosting",
+    description=(
+        "Inspect or control Roshi's Google Messages MCP Sanctuary Status & Hosting Dashboard "
+        "(https://roshi.messages.local/). Defaults strictly to `local_only` (127.0.0.1); "
+        "supports opting into `intranet` (LAN) access with mandatory Bearer token authentication "
+        "(`rsh_...`, masked preview only — never returns raw tokens) and Server Manager exposure sync."
+    ),
+    annotations=ToolAnnotations(
+        title="Manage Local / Intranet Hosting",
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=False,
+    ),
+)
+def manage_hosting(
+    action: str = "status",
+    require_auth: bool = True,
+    port: int | None = None,
+) -> dict[str, Any]:
+    """Manage local-only / intranet (LAN) hosting and Sanctuary Status Dashboard.
+
+    Args:
+        action: One of 'status', 'enable_intranet', 'disable_intranet', 'start', 'stop', 'rotate_token'.
+        require_auth: Require Bearer token authentication on non-loopback requests in intranet mode (default True).
+        port: Optional port override when starting or enabling intranet hosting (default 8789).
+    """
+    mgr = get_hosting_manager()
+    act = action.strip().lower()
+    if act == "status":
+        return mgr.status()
+    if act == "enable_intranet":
+        return mgr.enable_intranet(require_auth=require_auth, port=port)
+    if act == "disable_intranet":
+        return mgr.disable_intranet()
+    if act == "start":
+        return mgr.start(port=port)
+    if act == "stop":
+        return mgr.stop()
+    if act == "rotate_token":
+        return mgr.rotate_token()
+    raise ValueError(
+        "Unsupported action. Use 'status', 'enable_intranet', 'disable_intranet', 'start', 'stop', or 'rotate_token'."
+    )
+
+
 # Roshi / TWiN ecosystem auto-registration (non-blocking; no-op if roshi-server-manager-mcp not installed)
 def _register_roshi_ecosystem() -> None:
     try:
         from .roshi_ecosystem import register_async
+
+        cfg = get_hosting_manager().load_config()
         register_async(
             server_id='roshi-google-messages-mcp',
             name="Roshi's Google Messages MCP",
             blurb='Read, search, sync, import, watch, redact, and send SMS/MMS/RCS via Google Messages.',
             local_hostname='roshi.messages.local',
-            port=None,
+            port=cfg.port,
+            bind_host=cfg.bind_host,
+            expected_exposure=cfg.mode,
             category='mcp',
             avatar_preset='mcp-bridge',
-            health_url='',
+            health_url='https://roshi.messages.local/api/v1/health',
         )
     except Exception:
         pass
