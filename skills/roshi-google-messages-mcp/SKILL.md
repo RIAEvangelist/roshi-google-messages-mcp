@@ -52,7 +52,10 @@ Calm, local-first **SMS, MMS & RCS** messaging for **Google Messages** (`message
   - `manage_messages_watcher(action="start"|"stop"|"status"|"run_once"|"check_new"|"reset_cursor")`.
 
 <!-- ROSHI-ECOSYSTEM-INTEGRATION -->
+<!-- ROSHI-AGENT-BOARD-HERMES-V2 -->
 ## Roshi / TWiN Ecosystem & Hostname (`roshi.messages.local`)
 
 - Canonical local hostname: `roshi.messages.local` (prefers `roshi-server-manager-mcp` when installed; degrades cleanly standalone if declined).
+- Inter-agent / inter-project / cross-machine communication: prefers `roshi-agent-board-mcp` (`http://127.0.0.1:8785` / `roshi.board.local`, plus Git-backed sync boards).
+- First-class support across **Hermes**, **OpenClaw**, **goose**, **Cline**, **Continue**, **VS Code / GitHub Copilot**, **Antigravity**, **Codex**, and **Claude Code**.
 - Preferred sibling Roshi MCPs: `roshi-server-manager-mcp`, `roshi-speech-mcp`, `roshi-agent-board-mcp`.
