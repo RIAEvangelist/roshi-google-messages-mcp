@@ -31,6 +31,7 @@ from .auth import (
     register_local_account,
 )
 from .client import GoogleMessagesClient
+from .crypto import active_crypto_backend
 from .desktop_app import open_dashboard_window
 from .exporter import export_conversation as run_export_conversation
 from .exporter import resume_export as run_resume_export
@@ -94,6 +95,7 @@ def messages_doctor() -> dict[str, Any]:
     return {
         "version": __version__,
         "state_dir": str(store.state_dir),
+        "crypto_backend": active_crypto_backend(),
         "browser_channel": channel,
         "browser_path": browser_path,
         "playwright_installed": playwright_ok,

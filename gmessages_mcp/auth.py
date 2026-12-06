@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .crypto import active_crypto_backend, read_encrypted_file, write_encrypted_file
 from .policy import DEFAULT_STATE_DIR
 
 MESSAGES_WEB_ORIGIN = "https://messages.google.com"
@@ -132,6 +133,10 @@ class AccountProfile:
     def safe_dict(self, *, is_default: bool | None = None) -> dict[str, Any]:
         """Return safe account metadata (zero cookies, zero pairing secrets)."""
         default_flag = self.is_default if is_default is None else bool(is_default)
+        cf_path = Path(self.cookies_file) if self.cookies_file else None
+        enc_path = cf_path.with_suffix(".enc") if cf_path and cf_path.suffix == ".json" else cf_path
+        has_enc = bool(enc_path and enc_path.exists())
+        has_legacy = bool(cf_path and cf_path != enc_path and cf_path.exists())
         return {
             "alias": self.alias,
             "mode": self.mode,
@@ -141,7 +146,8 @@ class AccountProfile:
             "labels": list(self.labels),
             "is_default": default_flag,
             "authuser": self.authuser,
-            "has_cookies": bool(self.cookies_file and Path(self.cookies_file).exists()),
+            "has_cookies": has_enc or has_legacy,
+            "cookies_encrypted": has_enc,
             "has_browser_profile": bool(self.profile_dir and Path(self.profile_dir).exists()),
             "last_verified_at": self.last_verified_at,
             "last_sync_at": self.last_sync_at,
@@ -285,7 +291,7 @@ class AccountStore:
         if not profile.profile_dir:
             profile.profile_dir = str(acct_dir / "browser_profile")
         if not profile.cookies_file:
-            profile.cookies_file = str(acct_dir / "cookies.json")
+            profile.cookies_file = str(acct_dir / "cookies.enc")
         existing = accounts.get(slug) if isinstance(accounts.get(slug), dict) else {}
         merged_labels = (
             _normalize_labels(profile.labels)
@@ -328,10 +334,57 @@ class AccountStore:
             "remaining_accounts": list(raw.get("accounts", {}).keys()),
         }
 
+    def _encrypted_cookies_path(self, profile: AccountProfile) -> Path:
+        raw_path = Path(profile.cookies_file) if profile.cookies_file else (
+            self.accounts_dir / slugify_account(profile.alias) / "cookies.enc"
+        )
+        if raw_path.suffix.lower() == ".json":
+            return raw_path.with_suffix(".enc")
+        return raw_path
+
     def save_cookies(self, profile: AccountProfile, cookies: list[dict[str, Any]]) -> Path:
-        path = Path(profile.cookies_file)
-        _atomic_write_json(path, cookies)
-        return path
+        """Encrypt and save Playwright cookies (preserving domain & path scoping) using OS-native crypto."""
+        enc_path = self._encrypted_cookies_path(profile)
+        write_encrypted_file(enc_path, {"cookies": list(cookies)}, state_dir=self.state_dir)
+        legacy_json = enc_path.with_suffix(".json")
+        if legacy_json != enc_path and legacy_json.exists():
+            try:
+                legacy_json.unlink()
+            except OSError:
+                pass
+        if profile.cookies_file != str(enc_path):
+            profile.cookies_file = str(enc_path)
+            raw = self._load_raw()
+            entry = raw.get("accounts", {}).get(profile.alias)
+            if isinstance(entry, dict):
+                entry["cookies_file"] = str(enc_path)
+                self._save_raw(raw)
+        return enc_path
+
+    def load_cookies(self, profile: AccountProfile) -> list[dict[str, Any]]:
+        """Load and decrypt stored session cookies, auto-migrating any legacy plaintext `cookies.json`."""
+        enc_path = self._encrypted_cookies_path(profile)
+        if enc_path.exists():
+            data = read_encrypted_file(enc_path, state_dir=self.state_dir)
+            items = data.get("cookies")
+            return list(items) if isinstance(items, list) else []
+
+        legacy_json = enc_path.with_suffix(".json")
+        if legacy_json.exists():
+            try:
+                loaded = json.loads(legacy_json.read_text(encoding="utf-8"))
+                cookies = list(loaded) if isinstance(loaded, list) else []
+            except Exception:
+                return []
+            if cookies:
+                self.save_cookies(profile, cookies)
+            else:
+                try:
+                    legacy_json.unlink()
+                except OSError:
+                    pass
+            return cookies
+        return []
 
     def _from_dict(
         self,
@@ -517,7 +570,7 @@ def browser_login_google_messages(
         labels=_normalize_labels(labels),
         authuser=int(authuser),
         profile_dir=str(profile_dir),
-        cookies_file=str(store.accounts_dir / final_alias / "cookies.json"),
+        cookies_file=str(store.accounts_dir / final_alias / "cookies.enc"),
         last_verified_at=_now_iso(),
     )
     profile = store.upsert_account(profile, make_default=make_default)

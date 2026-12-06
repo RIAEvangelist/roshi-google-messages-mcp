@@ -22,6 +22,7 @@ from .auth import (
     register_local_account,
 )
 from .client import GoogleMessagesClient
+from .crypto import active_crypto_backend
 from .desktop_app import install_local_desktop_app, open_dashboard_window
 from .exporter import export_conversation, resume_export
 from .hosting import DEFAULT_MCP_HTTP_PORT, DEFAULT_PORT, get_hosting_manager
@@ -275,6 +276,7 @@ def main(argv: list[str] | None = None) -> int:
             {
                 "version": __version__,
                 "state_dir": str(store.state_dir),
+                "crypto_backend": active_crypto_backend(),
                 "browser_channel": ch,
                 "browser_path": bp,
                 "adb_path": detect_adb_binary(),
