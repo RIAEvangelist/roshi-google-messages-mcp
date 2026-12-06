@@ -1,6 +1,6 @@
 {
   "name": "roshi-google-messages-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Local-first Google Messages MCP server and workflow skill: pair messages.google.com/web, sync SMS/MMS/RCS into a SHA-256 SQLite FTS5 vault, import Android SMS Backup XML, export resumable HTML/MD/JSON archives, enforce lockable OTP/PII redaction, automate watch triggers, and send safeguarded texts and MMS photos.",
   "author": {
     "name": "RIAEvangelist (Brandon Nozaki Miller)",

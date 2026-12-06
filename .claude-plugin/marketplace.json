@@ -5,14 +5,14 @@
     "url": "https://github.com/RIAEvangelist"
   },
   "metadata": {
-    "description": "Official plugin marketplace for Roshi's Google Messages MCP \u2014 local-first SMS, MMS & RCS vault, Android SMS Backup XML import, OTP/PII privacy lock, watch triggers, and safeguarded sends.",
-    "version": "0.2.0"
+    "description": "Official plugin marketplace for Roshi's Google Messages MCP — local-first SMS, MMS & RCS vault, Android SMS Backup XML import, OTP/PII privacy lock, watch triggers, and safeguarded sends.",
+    "version": "0.3.0"
   },
   "plugins": [
     {
       "name": "roshi-google-messages-mcp",
       "description": "Read, search, sync, import SMS Backup XML, export, redact OTPs/PII, watch, schedule, react, and send SMS/MMS/RCS messages via Google Messages.",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "source": "./"
     }
   ]

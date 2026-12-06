@@ -3,7 +3,7 @@
   "name": "io.github.RIAEvangelist/roshi-google-messages-mcp",
   "title": "Roshi's Google Messages MCP",
   "description": "Google Messages MCP: local FTS5 SMS/MMS/RCS vault, SMS Backup XML import, OTP lock, watch & send.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "websiteUrl": "https://riaevangelist.github.io/roshi-google-messages-mcp/",
   "repository": {
     "url": "https://github.com/RIAEvangelist/roshi-google-messages-mcp",
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "roshi-google-messages-mcp",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "transport": {
         "type": "stdio"
       }

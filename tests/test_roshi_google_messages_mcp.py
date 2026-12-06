@@ -517,9 +517,9 @@ class TestServerAndManifests(unittest.TestCase):
         ):
             self.assertIn(required, names)
 
-    def test_all_manifests_valid_json_and_v0_2_0(self) -> None:
+    def test_all_manifests_valid_json_and_version_consistent(self) -> None:
         repo = Path(__file__).resolve().parent.parent
-        self.assertEqual(__version__, "0.2.0")
+        self.assertEqual(__version__, "0.3.0")
         self.assertFalse((repo / "auth.json").exists())
         manifests = [
             "plugin.json",
@@ -543,10 +543,10 @@ class TestServerAndManifests(unittest.TestCase):
             ".codex-plugin/plugin.json",
         ):
             data = json.loads((repo / ver_rel).read_text(encoding="utf-8"))
-            self.assertEqual(data["version"], "0.2.0", f"{ver_rel} version mismatch")
+            self.assertEqual(data["version"], __version__, f"{ver_rel} version mismatch")
         server_json = json.loads((repo / "server.json").read_text(encoding="utf-8"))
         self.assertLessEqual(len(server_json["description"]), 100)
-        self.assertEqual(server_json["packages"][0]["version"], "0.2.0")
+        self.assertEqual(server_json["packages"][0]["version"], __version__)
 
 
 if __name__ == "__main__":

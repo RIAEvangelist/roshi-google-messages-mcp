@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.2.0-1A73E8" alt="Version 0.2.0">
+  <img src="https://img.shields.io/badge/version-0.3.0-1A73E8" alt="Version 0.3.0">
   <img src="https://img.shields.io/badge/python-%3E%3D3.10-4FC3F7?logo=python&logoColor=white" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/MCP-2.x%20stdio%20%2B%20HTTP-4FC3F7" alt="MCP 2.x stdio + HTTP">
   <img src="https://img.shields.io/badge/Hermes%20%7C%20Antigravity%20%7C%20Claude%20%7C%20Codex%20%7C%20VS%20Code-plugin-1A73E8" alt="Multi-AI Plugin">
