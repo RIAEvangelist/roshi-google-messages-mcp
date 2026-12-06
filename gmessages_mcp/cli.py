@@ -18,8 +18,12 @@ from .auth import (
     AccountStore,
     browser_login_google_messages,
     detect_adb_binary,
+    detect_installed_browsers,
     detect_system_browser_channel,
+    get_preferred_browser,
+    open_remote_debugging_setup,
     register_local_account,
+    set_preferred_browser,
 )
 from .client import GoogleMessagesClient
 from .crypto import active_crypto_backend
@@ -57,8 +61,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_login.add_argument("--email", default="")
     p_login.add_argument("--label", action="append", dest="labels", default=[])
     p_login.add_argument("--authuser", type=int, default=0)
+    p_login.add_argument("--browser", default=None, help="Preferred browser (chrome, msedge, brave, vivaldi, opera, chromium)")
+    p_login.add_argument("--isolated", action="store_true", help="Use a dedicated isolated browser profile instead of live browser CDP attach")
     p_login.add_argument("--headless", action="store_true")
     p_login.add_argument("--timeout", type=int, default=240)
+    auth_sub.add_parser("browsers", help="List detected system browsers and live remote-debugging readiness")
+    p_bset = auth_sub.add_parser("set-browser", help="Set preferred sign-in browser (e.g. chrome, msedge, brave, auto)")
+    p_bset.add_argument("browser")
+    p_rd = auth_sub.add_parser("remote-debugging", help="Open chrome:// or edge:// remote debugging setup page")
+    p_rd.add_argument("--browser", default=None)
     auth_sub.add_parser("list", help="List paired accounts (safe metadata only)")
     p_def = auth_sub.add_parser("default", help="Switch default account")
     p_def.add_argument("account")
@@ -315,8 +326,21 @@ def main(argv: list[str] | None = None) -> int:
                         headless=args.headless,
                         timeout_seconds=args.timeout,
                         make_default=True,
+                        browser=args.browser,
+                        use_live_browser=not args.isolated,
                     )
                 )
+        elif args.auth_cmd == "browsers":
+            _print_json(
+                {
+                    "preferred_browser": get_preferred_browser(store.state_dir),
+                    "browsers": detect_installed_browsers(),
+                }
+            )
+        elif args.auth_cmd == "set-browser":
+            _print_json(set_preferred_browser(args.browser, state_dir=store.state_dir))
+        elif args.auth_cmd == "remote-debugging":
+            _print_json(open_remote_debugging_setup(args.browser, state_dir=store.state_dir))
         elif args.auth_cmd == "list":
             accounts = store.list_accounts()
             env_account = (os.environ.get("ROSHI_ACCOUNT") or "").strip() or (

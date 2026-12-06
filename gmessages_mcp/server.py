@@ -27,7 +27,9 @@ from .auth import (
     AccountStore,
     browser_login_google_messages,
     detect_adb_binary,
+    detect_installed_browsers,
     detect_system_browser_channel,
+    get_preferred_browser,
     register_local_account,
 )
 from .client import GoogleMessagesClient
@@ -98,6 +100,8 @@ def messages_doctor() -> dict[str, Any]:
         "crypto_backend": active_crypto_backend(),
         "browser_channel": channel,
         "browser_path": browser_path,
+        "preferred_browser": get_preferred_browser(store.state_dir),
+        "installed_browsers": detect_installed_browsers(),
         "playwright_installed": playwright_ok,
         "adb_path": detect_adb_binary(),
         "default_account": store.get_default_alias(),
@@ -124,8 +128,10 @@ def messages_doctor() -> dict[str, Any]:
     title="Connect Google Messages Account",
     description=(
         "Connect or pair a Google Messages account: "
-        "`mode='web'` launches an isolated Chrome/Edge window at messages.google.com/web so you can pair "
-        "via Google Account (emoji match on phone) or QR Code device pairing; "
+        "`mode='web'` attaches directly to your live signed-in Chrome/Edge/Brave browser via user-consented "
+        "`DevToolsActivePort` CDP (`use_live_browser=True` default) so `messages.google.com/web` opens as a tab "
+        "in your already-open browser with zero password re-typing (or pass `use_live_browser=False` for a "
+        "dedicated zero-flag isolated profile); supports both Google Account emoji pairing and QR Code pairing; "
         "`mode='fi'` pairs Google Fi Sync on messages.google.com/web; "
         "`mode='local'` registers an offline archive-only account for SMS Backup & Restore XML / Takeout imports."
     ),
@@ -148,6 +154,8 @@ def connect_account(
     headless: bool = False,
     make_default: bool = True,
     timeout_seconds: int = 240,
+    browser: str | None = None,
+    use_live_browser: bool = True,
 ) -> dict[str, Any]:
     """Pair a Google Messages for Web account or register a local archive account."""
     m = mode.strip().lower()
@@ -172,6 +180,8 @@ def connect_account(
             headless=headless,
             timeout_seconds=timeout_seconds,
             make_default=make_default,
+            browser=browser,
+            use_live_browser=use_live_browser,
         )
     raise ValueError(f"Unsupported mode {mode!r}. Use 'web', 'fi', or 'local'.")
 

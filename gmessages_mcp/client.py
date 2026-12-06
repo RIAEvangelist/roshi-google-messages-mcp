@@ -23,6 +23,7 @@ from .auth import (
     MESSAGES_WEB_CONVERSATIONS_URL,
     AccountProfile,
     AccountStore,
+    _sanitize_playwright_cookies,
     detect_adb_binary,
     detect_system_browser_channel,
 )
@@ -62,19 +63,39 @@ class GoogleMessagesClient:
     # ------------------------------------------------------------------
 
     def _open_web_context(self, playwright: Any, profile: AccountProfile, headless: bool = True) -> Any:
-        channel, _ = detect_system_browser_channel()
+        saved_browser = (
+            str(profile.extra.get("browser") or "").strip()
+            if isinstance(profile.extra, dict)
+            else ""
+        )
+        channel, browser_path = detect_system_browser_channel(
+            saved_browser or None,
+            state_dir=self.store.state_dir,
+        )
         launch_kwargs: dict[str, Any] = {
             "user_data_dir": str(profile.profile_dir),
             "headless": headless,
-            "args": ["--disable-blink-features=AutomationControlled"],
+            "ignore_default_args": ["--enable-automation", "--no-sandbox"],
         }
         if channel:
             launch_kwargs["channel"] = channel
+        elif browser_path and Path(browser_path).is_file():
+            launch_kwargs["executable_path"] = browser_path
         try:
-            return playwright.chromium.launch_persistent_context(**launch_kwargs)
+            ctx = playwright.chromium.launch_persistent_context(**launch_kwargs)
         except Exception:
             launch_kwargs.pop("channel", None)
-            return playwright.chromium.launch_persistent_context(**launch_kwargs)
+            launch_kwargs.pop("executable_path", None)
+            ctx = playwright.chromium.launch_persistent_context(**launch_kwargs)
+
+        # Hydrate saved encrypted cookies (essential when captured from Live Chrome CDP)
+        try:
+            saved_cookies = _sanitize_playwright_cookies(self.store.load_cookies(profile))
+            if saved_cookies:
+                ctx.add_cookies(saved_cookies)
+        except Exception:
+            pass
+        return ctx
 
     @staticmethod
     def _ensure_active_session(page: Any) -> None:

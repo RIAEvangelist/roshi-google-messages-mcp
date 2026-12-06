@@ -38,7 +38,12 @@ from . import __version__
 from .auth import (
     AccountStore,
     browser_login_google_messages,
+    detect_installed_browsers,
+    get_preferred_browser,
+    open_remote_debugging_setup,
     register_local_account,
+    resolve_browser_choice,
+    set_preferred_browser,
     slugify_account,
 )
 from .desktop_app import (
@@ -82,6 +87,8 @@ _SAFE_ACCOUNT_KEYS = (
     "labels",
     "is_default",
     "authuser",
+    "browser",
+    "auth_source",
     "has_cookies",
     "cookies_encrypted",
     "has_browser_profile",
@@ -323,6 +330,8 @@ def _sanitize_account_dict(data: Mapping[str, Any] | None) -> dict[str, Any] | N
         "labels": labels,
         "is_default": bool(data.get("is_default", False)),
         "authuser": authuser,
+        "browser": str(data.get("browser") or "").strip(),
+        "auth_source": str(data.get("auth_source") or "").strip(),
         "has_cookies": bool(data.get("has_cookies", False)),
         "cookies_encrypted": bool(data.get("cookies_encrypted", False)),
         "has_browser_profile": bool(data.get("has_browser_profile", False)),
@@ -365,6 +374,8 @@ def _parse_labels_input(label: Any = None, labels: Any = None) -> list[str]:
 def _safe_job_snapshot(job: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if not isinstance(job, Mapping):
         return None
+    raw_instr = job.get("instructions")
+    instructions = [str(x) for x in raw_instr] if isinstance(raw_instr, (list, tuple)) else []
     return {
         "job_id": str(job.get("job_id") or ""),
         "kind": str(job.get("kind") or "connect"),
@@ -372,6 +383,11 @@ def _safe_job_snapshot(job: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "mode": str(job.get("mode") or "web"),
         "pairing_method": str(job.get("pairing_method") or "qr"),
         "phone_label": str(job.get("phone_label") or ""),
+        "browser": str(job.get("browser") or ""),
+        "browser_name": str(job.get("browser_name") or ""),
+        "auth_source": str(job.get("auth_source") or ""),
+        "inspect_url": str(job.get("inspect_url") or ""),
+        "instructions": instructions,
         "status": str(job.get("status") or "running"),
         "message": str(job.get("message") or ""),
         "error": str(job.get("error") or ""),
@@ -667,6 +683,56 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
     .modal-status.active {{ display: block; }}
     .modal-status.ok {{ background: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.45); color: #a7f3d0; }}
     .modal-status.err {{ background: rgba(248, 113, 113, 0.12); border-color: rgba(248, 113, 113, 0.45); color: #fecaca; }}
+    .visually-hidden {{
+      position: absolute; clip-path: inset(50%); overflow: hidden;
+      width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; white-space: nowrap;
+    }}
+    .modal-browser-picker {{
+      border: 1px solid rgba(212, 168, 83, 0.36);
+      background: linear-gradient(155deg, rgba(212, 168, 83, 0.08), rgba(56, 189, 248, 0.05));
+      border-radius: 12px; padding: 10px 12px 12px; margin: 0 0 13px;
+    }}
+    .modal-browser-picker legend {{
+      padding: 0 6px; font-size: 0.76rem; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.06em; color: var(--gold-bright);
+    }}
+    .modal-browser-grid {{
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px;
+    }}
+    .modal-browser-tile {{
+      display: flex; flex-direction: column; gap: 4px;
+      padding: 9px 11px; border-radius: 10px;
+      border: 2px solid rgba(148, 163, 184, 0.24);
+      background: #08101c; cursor: pointer; font-size: 0.85rem; font-weight: 600; color: var(--text);
+      transition: border-color 0.14s ease, background 0.14s ease;
+    }}
+    .modal-browser-tile:hover {{ border-color: rgba(56, 189, 248, 0.6); }}
+    .modal-browser-tile.selected,
+    .modal-browser-tile:has(input:checked) {{
+      border-color: var(--gold-bright);
+      background: rgba(212, 168, 83, 0.15);
+    }}
+    .modal-browser-tile:has(input:focus-visible) {{ outline: 2px solid var(--cyan); outline-offset: 2px; }}
+    .modal-browser-top {{ display: flex; align-items: center; justify-content: space-between; gap: 6px; }}
+    .modal-browser-sub {{ font-size: 0.73rem; font-weight: 500; color: var(--muted); }}
+    .modal-browser-sub.ready {{ color: #6ee7b7; }}
+    .modal-browser-badge {{
+      display: none; font-size: 0.68rem; font-weight: 700; color: var(--gold-bright);
+      text-transform: uppercase; letter-spacing: 0.04em;
+    }}
+    .modal-browser-tile.selected .modal-browser-badge,
+    .modal-browser-tile:has(input:checked) .modal-browser-badge {{ display: inline; }}
+    .modal-browser-note {{ font-size: 0.79rem; color: var(--muted); margin-top: 8px; line-height: 1.45; }}
+    .live-setup-panel {{
+      display: none; margin-top: 10px; padding: 11px 13px; border-radius: 10px;
+      background: rgba(8, 16, 28, 0.86); border: 1px solid rgba(212, 168, 83, 0.42);
+    }}
+    .live-setup-panel.visible {{ display: block; }}
+    .live-setup-panel h4 {{ margin: 0 0 6px; font-size: 0.86rem; color: var(--gold-bright); }}
+    .live-setup-steps {{ margin: 0 0 10px; padding-left: 18px; font-size: 0.79rem; color: var(--muted); line-height: 1.5; }}
+    .live-setup-steps strong {{ color: var(--text); }}
+    .live-setup-steps code {{ color: var(--cyan); font-family: var(--mono); }}
+    .live-setup-status {{ font-size: 0.78rem; color: var(--cyan); margin-top: 6px; min-height: 1em; }}
     footer {{ text-align: center; color: var(--muted); font-size: 0.82rem; margin-top: 26px; }}
   </style>
 </head>
@@ -728,7 +794,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
         <div>
           <h2>Connected Google Messages Accounts</h2>
           <div class="card-sub">
-            Isolated per-account Chrome/Edge profiles keep multiple phones, SIMs, Google Fi lines, and local backup archives paired simultaneously.
+            Connect directly through your live signed-in Chrome/Edge browser profile (zero sandboxed browser needed) or use isolated per-account profiles for multiple phones, SIMs, Google Fi lines, and local archives.
           </div>
         </div>
         <div class="card-actions">
@@ -816,16 +882,47 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
           <img src="/assets/logo.png" alt="{svc_name} logo" onerror="this.style.display='none'" />
           <div>
             <h2 id="add-account-title">Connect Phone / Google Messages Account</h2>
-            <p>Pair an Android phone, Google Fi line, or local backup archive into its own isolated local profile.</p>
+            <p>Attach directly to your already-open Chrome/Edge profile or register a local backup archive.</p>
           </div>
         </div>
         <button id="btn-close-modal" class="btn-sm" type="button" aria-label="Close modal">✕</button>
       </div>
 
       <div class="summary-strip">
-        <div><strong>Isolated Profiles:</strong> Each alias gets its own private Chrome/Edge profile under <code>~/.roshi-google-messages-mcp/accounts/</code> so multiple phones stay paired simultaneously.</div>
-        <div><strong>Loopback-Only Security:</strong> Pairing runs strictly on your local machine; raw session cookies are never exposed to AI models or LAN clients.</div>
+        <div><strong>Live Browser Profile First:</strong> Opens <code>messages.google.com/web</code> as a tab directly in your already-open signed-in browser (zero sandboxed Chrome, zero password re-typing) and stores cookies encrypted via OS DPAPI/Keychain.</div>
+        <div><strong>Loopback-Only Security:</strong> Pairing runs strictly on your local machine; raw session cookies and CDP endpoints are never exposed to AI models or LAN clients.</div>
       </div>
+
+      <fieldset class="modal-browser-picker" id="connect-browser-fieldset">
+        <legend>Sign-In Browser (Live Profile Preferred)</legend>
+        <div class="modal-browser-grid" id="connect-browser-grid">
+          <label class="modal-browser-tile selected" data-browser-id="chrome">
+            <input class="visually-hidden" type="radio" name="connect_browser" value="chrome" checked />
+            <div class="modal-browser-top">
+              <span>Google Chrome</span>
+              <span class="modal-browser-badge">&#10003; Active</span>
+            </div>
+            <div class="modal-browser-sub">Detecting installed browsers…</div>
+          </label>
+        </div>
+        <div class="modal-browser-note" id="connect-browser-note" role="status" aria-live="polite">
+          Checking for active live browser profile…
+        </div>
+        <div class="live-setup-panel" id="modal-live-setup-panel">
+          <h4 id="live-setup-title">Enable 1-Click Live Browser Profile (Skip Sandboxed Chrome)</h4>
+          <ol class="live-setup-steps">
+            <li>Click <strong id="live-setup-step1-btn">Open Remote Debugging Page</strong> below (opens <code id="live-setup-url">chrome://inspect/#remote-debugging</code> in your running browser).</li>
+            <li>Check <strong>Allow remote debugging for this browser instance</strong> on that page.</li>
+            <li>Come back here &mdash; this dialog detects it automatically and switches to <strong>Live Profile Ready</strong>.</li>
+          </ol>
+          <div class="btn-row" style="margin-top:0;">
+            <button id="btn-modal-open-remote-debugging" class="primary btn-sm" type="button">Open chrome://inspect/#remote-debugging in Google Chrome</button>
+            <button id="btn-modal-copy-remote-url" class="btn-sm" type="button">Copy URL</button>
+            <button id="btn-modal-check-live" class="btn-sm" type="button">Check Again</button>
+          </div>
+          <div class="live-setup-status" id="modal-live-setup-status" role="status" aria-live="polite"></div>
+        </div>
+      </fieldset>
 
       <div class="method-grid" id="method-grid">
         <button type="button" class="method-tile selected" data-mode="web" data-method="qr">
@@ -834,7 +931,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
         </button>
         <button type="button" class="method-tile" data-mode="web" data-method="google_account">
           <span class="mt-title">Google Account Emoji Pairing</span>
-          <span class="mt-desc">Sign in to Google and tap the matching emoji prompt on your Android device.</span>
+          <span class="mt-desc">Reuse your signed-in Google Account and tap the matching emoji prompt on your Android phone.</span>
         </button>
         <button type="button" class="method-tile" data-mode="fi" data-method="fi">
           <span class="mt-title">Google Fi Sync</span>
@@ -847,7 +944,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       </div>
 
       <div id="method-hint" class="method-hint">
-        <strong>QR Code Pairing:</strong> Opens an isolated Chrome/Edge window to <code>messages.google.com/web</code>. On your phone open <strong>Google Messages → Device pairing → QR code scanner</strong>, scan the QR code, and check <strong>"Remember this computer"</strong>.
+        <strong>QR Code Pairing:</strong> Opens <code>messages.google.com/web</code> inside your chosen browser. On your phone open <strong>Google Messages → Device pairing → QR code scanner</strong>, scan the QR code, and check <strong>"Remember this computer"</strong>.
       </div>
 
       <form id="add-account-form">
@@ -877,7 +974,8 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
         </label>
 
         <div class="btn-row" style="margin-top:8px;">
-          <button id="btn-submit-account" class="primary" type="submit">Open Browser &amp; Pair QR Code</button>
+          <button id="btn-submit-account" class="primary" type="submit">Pair in Live Google Chrome</button>
+          <button id="btn-submit-isolated" type="button" title="Use a separate dedicated browser profile instead of your live browser">Launch Dedicated Isolated Profile</button>
           <button id="btn-cancel-modal" type="button">Cancel</button>
         </div>
       </form>
@@ -898,9 +996,13 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
     let currentState = {initial_json};
     let sessionToken = sessionStorage.getItem("roshi_hosting_bearer") || "";
     let accountsData = {{ accounts: [], default_account: null, active_job: null, is_loopback_client: !!currentState.is_loopback_client }};
+    let browserInfo = {{ browsers: [], preferred_browser: null, effective_browser: {{ id: "chrome", name: "Google Chrome", live_attach_ready: false, remote_debugging_url: "chrome://inspect/#remote-debugging" }} }};
     let selectedMode = "web";
     let selectedMethod = "qr";
+    let selectedBrowserId = "chrome";
     let accountPollTimer = null;
+    let liveBrowserWatchTimer = null;
+    let browserSaveSeq = 0;
     let dismissedJobId = "";
 
     function escHtml(val) {{
@@ -1069,23 +1171,31 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
 
     const METHOD_INFO = {{
       "web:qr": {{
-        hint: '<strong>QR Code Pairing:</strong> Opens an isolated Chrome/Edge window to <code>messages.google.com/web</code>. On your phone open <strong>Google Messages → Device pairing → QR code scanner</strong>, scan the QR code, and check <strong>"Remember this computer"</strong>.',
-        btn: "Open Browser & Pair QR Code",
+        hintLive: '<strong>QR Code Pairing (Live Browser):</strong> Opens <code>messages.google.com/web</code> in a tab inside your already-open <strong>__BROWSER__</strong> (click <strong>Allow</strong> if prompted). If already paired there, it connects immediately; otherwise scan the QR code in Google Messages on your phone.',
+        hintIso: '<strong>QR Code Pairing:</strong> Opens <code>messages.google.com/web</code> in <strong>__BROWSER__</strong>. On your phone open <strong>Google Messages → Device pairing → QR code scanner</strong>, scan the QR code, and check <strong>"Remember this computer"</strong>.',
+        btnLive: "Pair in Live __BROWSER__ (QR Code)",
+        btnIso: "Open __BROWSER__ & Pair QR Code",
         placeholder: "e.g. personal, work-phone",
       }},
       "web:google_account": {{
-        hint: '<strong>Google Account Emoji Pairing:</strong> Opens an isolated Chrome/Edge window to <code>messages.google.com/web</code>. Sign in with your Google Account and tap the matching emoji prompt on your Android phone.',
-        btn: "Open Browser & Pair via Emoji",
+        hintLive: '<strong>Google Account Emoji Pairing (Live Browser):</strong> Opens <code>messages.google.com/web</code> directly in your already signed-in <strong>__BROWSER__</strong> (zero password re-typing; click <strong>Allow</strong> if prompted) and lets you tap the matching emoji on your Android phone.',
+        hintIso: '<strong>Google Account Emoji Pairing:</strong> Opens <code>messages.google.com/web</code> in <strong>__BROWSER__</strong>. Sign in with your Google Account and tap the matching emoji prompt on your Android phone.',
+        btnLive: "Pair in Live __BROWSER__ (Emoji)",
+        btnIso: "Open __BROWSER__ & Pair via Emoji",
         placeholder: "e.g. personal, pixel-9",
       }},
       "fi:fi": {{
-        hint: '<strong>Google Fi Sync:</strong> Opens an isolated Chrome/Edge window to sign into Google Fi on <code>messages.google.com/web</code>. Syncs SMS/MMS directly with Google Fi even when your phone is offline.',
-        btn: "Open Browser for Google Fi Sync",
+        hintLive: '<strong>Google Fi Sync (Live Browser):</strong> Opens <code>messages.google.com/web</code> in your already signed-in <strong>__BROWSER__</strong> to pair Google Fi Sync (syncs SMS/MMS even when your phone is offline).',
+        hintIso: '<strong>Google Fi Sync:</strong> Opens <code>messages.google.com/web</code> in <strong>__BROWSER__</strong> to sign into Google Fi Sync (syncs SMS/MMS even when your phone is offline).',
+        btnLive: "Connect Google Fi in Live __BROWSER__",
+        btnIso: "Open __BROWSER__ for Google Fi Sync",
         placeholder: "e.g. fi-line, personal-fi",
       }},
       "local:local": {{
-        hint: '<strong>Local Backup Archive:</strong> Registers instantly with zero browser window. Ideal for importing Android <em>SMS Backup &amp; Restore</em> XML files or Google Takeout archives into your local SHA-256 vault.',
-        btn: "Register Local Archive Instantly",
+        hintLive: '<strong>Local Backup Archive:</strong> Registers instantly with zero browser window. Ideal for importing Android <em>SMS Backup &amp; Restore</em> XML files or Google Takeout archives into your local SHA-256 vault.',
+        hintIso: '<strong>Local Backup Archive:</strong> Registers instantly with zero browser window. Ideal for importing Android <em>SMS Backup &amp; Restore</em> XML files or Google Takeout archives into your local SHA-256 vault.',
+        btnLive: "Register Local Archive Instantly",
+        btnIso: "Register Local Archive Instantly",
         placeholder: "e.g. archive, old-phone-backup",
       }},
     }};
@@ -1097,6 +1207,159 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       return "Google Emoji";
     }}
 
+    function getChromiumBrowsers() {{
+      const list = (browserInfo && Array.isArray(browserInfo.browsers)) ? browserInfo.browsers : [];
+      return list.filter((b) => b && b.supports_web_session);
+    }}
+
+    function getSelectedBrowserObj() {{
+      const list = getChromiumBrowsers();
+      const hit = list.find((b) => b.id === selectedBrowserId);
+      if (hit) return hit;
+      if (list.length) return list[0];
+      return (browserInfo && browserInfo.effective_browser) || {{
+        id: "chrome",
+        name: "Google Chrome",
+        live_attach_ready: false,
+        remote_debugging_url: "chrome://inspect/#remote-debugging",
+      }};
+    }}
+
+    function renderBrowserCards() {{
+      const grid = document.getElementById("connect-browser-grid");
+      const list = getChromiumBrowsers();
+      if (!grid) return;
+      if (!list.length) {{
+        grid.innerHTML =
+          '<label class="modal-browser-tile selected" data-browser-id="playwright-chromium">' +
+          '  <input class="visually-hidden" type="radio" name="connect_browser" value="playwright-chromium" checked />' +
+          '  <div class="modal-browser-top"><span>Playwright Chromium</span><span class="modal-browser-badge">&#10003; Active</span></div>' +
+          '  <div class="modal-browser-sub">Dedicated browser profile</div>' +
+          '</label>';
+        selectedBrowserId = "playwright-chromium";
+        updateModalBrowserUI();
+        return;
+      }}
+      if (!list.some((b) => b.id === selectedBrowserId)) {{
+        const effId = (browserInfo.preferred_browser || (browserInfo.effective_browser && browserInfo.effective_browser.id) || list[0].id);
+        selectedBrowserId = list.some((b) => b.id === effId) ? effId : list[0].id;
+      }}
+      grid.innerHTML = list.map((b) => {{
+        const isSel = b.id === selectedBrowserId;
+        const subCls = b.live_attach_ready ? "modal-browser-sub ready" : "modal-browser-sub";
+        const subTxt = b.live_attach_ready ? "Live Profile Ready" : "Remote debugging off";
+        return (
+          '<label class="modal-browser-tile' + (isSel ? " selected" : "") + '" data-browser-id="' + escHtml(b.id) + '">' +
+          '  <input class="visually-hidden" type="radio" name="connect_browser" value="' + escHtml(b.id) + '"' + (isSel ? " checked" : "") + ' />' +
+          '  <div class="modal-browser-top">' +
+          '    <span>' + escHtml(b.name) + '</span>' +
+          '    <span class="modal-browser-badge">&#10003; Active</span>' +
+          '  </div>' +
+          '  <div class="' + subCls + '">' + subTxt + '</div>' +
+          '</label>'
+        );
+      }}).join("");
+
+      grid.querySelectorAll("input[name='connect_browser']").forEach((inp) => {{
+        inp.addEventListener("change", () => {{
+          if (!inp.checked) return;
+          selectedBrowserId = inp.value;
+          grid.querySelectorAll(".modal-browser-tile").forEach((t) => {{
+            t.classList.toggle("selected", t.dataset.browserId === selectedBrowserId);
+          }});
+          updateModalBrowserUI("saving");
+          savePreferredBrowser(selectedBrowserId);
+        }});
+      }});
+      updateModalBrowserUI();
+    }}
+
+    function updateModalBrowserUI(saveState) {{
+      const isLocal = selectedMode === "local";
+      const fieldset = document.getElementById("connect-browser-fieldset");
+      const isoBtn = document.getElementById("btn-submit-isolated");
+      if (fieldset) fieldset.style.display = isLocal ? "none" : "block";
+      if (isoBtn) isoBtn.style.display = isLocal ? "none" : "inline-block";
+
+      const chosen = getSelectedBrowserObj();
+      const bName = chosen.name || "Google Chrome";
+      const liveReady = !!chosen.live_attach_ready;
+      const inspectUrl = chosen.remote_debugging_url || (chosen.id === "msedge" ? "edge://inspect/#remote-debugging" : "chrome://inspect/#remote-debugging");
+
+      const saveBadge = saveState === "saved" ? " · ✓ Saved" : (saveState === "saving" ? " · Saving…" : "");
+      const note = document.getElementById("connect-browser-note");
+      if (note) {{
+        note.innerHTML = liveReady
+          ? ('<strong style="color:#6ee7b7;">Live ' + escHtml(bName) + ' profile detected</strong> — opens <code>messages.google.com/web</code> directly as a tab in your already-open window (click <strong>Allow</strong> if Chrome prompts)' + saveBadge + '.')
+          : ('Remote debugging is not enabled in <strong>' + escHtml(bName) + '</strong> yet. Enable it below in 1 click to pair inside your already-open browser, or click <em>Launch Dedicated Isolated Profile</em>' + saveBadge + '.');
+      }}
+
+      const setupPanel = document.getElementById("modal-live-setup-panel");
+      if (setupPanel) {{
+        setupPanel.classList.toggle("visible", !isLocal && !liveReady);
+      }}
+      const urlEl = document.getElementById("live-setup-url");
+      if (urlEl) urlEl.textContent = inspectUrl;
+      const openBtn = document.getElementById("btn-modal-open-remote-debugging");
+      if (openBtn) openBtn.textContent = "Open " + inspectUrl + " in " + bName;
+
+      const info = METHOD_INFO[selectedMode + ":" + selectedMethod] || METHOD_INFO["web:qr"];
+      const hintTpl = liveReady ? info.hintLive : info.hintIso;
+      const btnTpl = (isLocal || liveReady) ? info.btnLive : ("Enable & " + info.btnLive);
+      document.getElementById("method-hint").innerHTML = hintTpl.split("__BROWSER__").join(escHtml(bName));
+      const submitBtn = document.getElementById("btn-submit-account");
+      if (submitBtn && !submitBtn.disabled) {{
+        submitBtn.textContent = btnTpl.split("__BROWSER__").join(bName);
+      }}
+      document.getElementById("acct-alias").placeholder = info.placeholder;
+
+      // Auto-poll every 2s while modal is open and remote debugging is not yet enabled
+      const modalOpen = document.getElementById("add-account-modal").classList.contains("open");
+      if (modalOpen && !isLocal && !liveReady) {{
+        if (!liveBrowserWatchTimer) {{
+          liveBrowserWatchTimer = setInterval(() => loadBrowserOptions(true), 2000);
+        }}
+      }} else if (liveBrowserWatchTimer) {{
+        clearInterval(liveBrowserWatchTimer);
+        liveBrowserWatchTimer = null;
+      }}
+    }}
+
+    async function loadBrowserOptions(silent) {{
+      try {{
+        const res = await fetch("/api/v1/auth/browsers", {{ headers: authHeaders() }});
+        if (!res.ok) return;
+        const data = await res.json();
+        browserInfo = data || browserInfo;
+        if (!silent) {{
+          const pref = browserInfo.preferred_browser || (browserInfo.effective_browser && browserInfo.effective_browser.id);
+          if (pref) selectedBrowserId = pref;
+        }}
+        renderBrowserCards();
+      }} catch (_err) {{
+        updateModalBrowserUI();
+      }}
+    }}
+
+    async function savePreferredBrowser(browserId) {{
+      const seq = ++browserSaveSeq;
+      try {{
+        const res = await fetch("/api/v1/auth/browser", {{
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({{ browser: browserId }}),
+        }});
+        if (!res.ok) return;
+        const data = await res.json();
+        if (seq !== browserSaveSeq) return;
+        browserInfo = data || browserInfo;
+        renderBrowserCards();
+        updateModalBrowserUI("saved");
+      }} catch (_err) {{
+        // non-fatal
+      }}
+    }}
+
     function selectConnectMethod(mode, method) {{
       selectedMode = mode;
       selectedMethod = method;
@@ -1104,10 +1367,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
         const match = el.dataset.mode === mode && el.dataset.method === method;
         el.classList.toggle("selected", match);
       }});
-      const info = METHOD_INFO[mode + ":" + method] || METHOD_INFO["web:qr"];
-      document.getElementById("method-hint").innerHTML = info.hint;
-      document.getElementById("btn-submit-account").textContent = info.btn;
-      document.getElementById("acct-alias").placeholder = info.placeholder;
+      updateModalBrowserUI();
     }}
 
     function openAddAccountModal() {{
@@ -1120,14 +1380,22 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       const ms = document.getElementById("modal-status");
       ms.className = "modal-status";
       ms.textContent = "";
+      const ls = document.getElementById("modal-live-setup-status");
+      if (ls) ls.textContent = "";
       document.getElementById("btn-submit-account").disabled = false;
-      selectConnectMethod("web", "qr");
+      document.getElementById("btn-submit-isolated").disabled = false;
       document.getElementById("add-account-modal").classList.add("open");
+      selectConnectMethod("web", "qr");
+      loadBrowserOptions(false);
       document.getElementById("acct-alias").focus();
     }}
 
     function closeAddAccountModal() {{
       document.getElementById("add-account-modal").classList.remove("open");
+      if (liveBrowserWatchTimer) {{
+        clearInterval(liveBrowserWatchTimer);
+        liveBrowserWatchTimer = null;
+      }}
     }}
 
     function syncAccountPoll(activeJob) {{
@@ -1165,6 +1433,20 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
           modalMk.classList.add("active");
           modalMkTxt.textContent = job.message || ("Waiting for '" + job.alias + "' pairing…");
           document.getElementById("btn-submit-account").disabled = true;
+          document.getElementById("btn-submit-isolated").disabled = true;
+        }}
+      }} else if (job.status === "needs_remote_debugging_toggle") {{
+        banner.className = "job-banner active";
+        mk.style.display = "none";
+        dismissBtn.style.display = "inline-block";
+        txt.textContent = job.message || "Enable remote debugging in your browser, then click Pair again.";
+        if (modalOpen && job.kind === "connect") {{
+          modalMk.classList.remove("active");
+          modalStatus.className = "modal-status active";
+          modalStatus.textContent = job.message || "Opened remote debugging settings in your browser. Check 'Allow remote debugging for this browser instance' and try again.";
+          document.getElementById("btn-submit-account").disabled = false;
+          document.getElementById("btn-submit-isolated").disabled = false;
+          loadBrowserOptions(true);
         }}
       }} else if (job.status === "connected" || job.status === "verified") {{
         banner.className = "job-banner active ok";
@@ -1176,6 +1458,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
           modalStatus.className = "modal-status active ok";
           modalStatus.textContent = job.message || ("Account '" + job.alias + "' connected!");
           document.getElementById("btn-submit-account").disabled = false;
+          document.getElementById("btn-submit-isolated").disabled = false;
         }}
       }} else if (job.status === "error") {{
         banner.className = "job-banner active err";
@@ -1187,6 +1470,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
           modalStatus.className = "modal-status active err";
           modalStatus.textContent = job.error || job.message || "Pairing failed.";
           document.getElementById("btn-submit-account").disabled = false;
+          document.getElementById("btn-submit-isolated").disabled = false;
         }}
       }}
     }}
@@ -1220,6 +1504,8 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
           if (acct.email) details.push("<code>" + escHtml(acct.email) + "</code>");
           if (acct.mode === "local") {{
             details.push("Archive only");
+          }} else if (acct.auth_source === "live_browser_cdp") {{
+            details.push("Live " + escHtml(acct.browser || "browser") + " profile (encrypted cookies)");
           }} else {{
             details.push(acct.has_browser_profile ? "Isolated browser profile ready" : "Browser profile pending");
           }}
@@ -1252,7 +1538,9 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
             '      <span class="acct-alias">' + aliasEsc + '</span>' +
             (acct.is_default ? '<span class="badge gold">DEFAULT</span>' : "") +
             '      <span class="badge">' + escHtml(modeBadgeText(acct)) + '</span>' +
-            (acct.has_browser_profile && acct.mode !== "local" ? '<span class="badge ok">Profile Isolated</span>' : "") +
+            (acct.auth_source === "live_browser_cdp" && acct.mode !== "local"
+              ? '<span class="badge ok">Live Browser</span>'
+              : (acct.has_browser_profile && acct.mode !== "local" ? '<span class="badge ok">Profile Isolated</span>' : "")) +
             '    </div>' +
             '    <div class="acct-meta">' + details.join(" · ") + '</div>' +
                  labelsHtml +
@@ -1372,8 +1660,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       }});
     }});
 
-    document.getElementById("add-account-form").addEventListener("submit", async (ev) => {{
-      ev.preventDefault();
+    async function submitAddAccount(useLiveBrowser) {{
       dismissedJobId = "";
       const alias = document.getElementById("acct-alias").value.trim();
       const phoneLabel = document.getElementById("acct-phone-label").value.trim();
@@ -1385,16 +1672,21 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
         return;
       }}
 
+      const chosen = getSelectedBrowserObj();
       const submitBtn = document.getElementById("btn-submit-account");
+      const isoBtn = document.getElementById("btn-submit-isolated");
       const modalMk = document.getElementById("modal-mokugyo");
       const modalMkTxt = document.getElementById("modal-mokugyo-text");
       const modalStatus = document.getElementById("modal-status");
       modalStatus.className = "modal-status";
       submitBtn.disabled = true;
+      isoBtn.disabled = true;
       modalMk.classList.add("active");
       modalMkTxt.textContent = selectedMode === "local"
         ? "Registering local backup archive account…"
-        : "Launching isolated browser for Google Messages pairing…";
+        : (useLiveBrowser
+          ? ("Attaching to your live " + (chosen.name || "browser") + " window (click Allow if prompted)…")
+          : ("Launching dedicated " + (chosen.name || "browser") + " profile for Google Messages pairing…"));
 
       try {{
         const res = await fetch("/api/v1/accounts/connect", {{
@@ -1408,6 +1700,8 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
             email: email,
             label: label,
             make_default: makeDefault,
+            browser: chosen.id,
+            use_live_browser: !!useLiveBrowser,
           }}),
         }});
         const data = await res.json();
@@ -1416,6 +1710,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
           modalStatus.className = "modal-status active err";
           modalStatus.textContent = data.error || ("Connection error " + res.status);
           submitBtn.disabled = false;
+          isoBtn.disabled = false;
           return;
         }}
         if (data.status === "connected") {{
@@ -1423,11 +1718,19 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
           modalStatus.className = "modal-status active ok";
           modalStatus.textContent = "Local archive account '" + (data.alias || alias) + "' registered.";
           submitBtn.disabled = false;
+          isoBtn.disabled = false;
           toast("Registered local archive '" + (data.alias || alias) + "'");
           await loadAccounts(true);
           setTimeout(closeAddAccountModal, 900);
+        }} else if (data.status === "needs_remote_debugging_toggle") {{
+          modalMk.classList.remove("active");
+          modalStatus.className = "modal-status active";
+          modalStatus.textContent = data.message || "Enable remote debugging in the opened browser tab, then try again.";
+          submitBtn.disabled = false;
+          isoBtn.disabled = false;
+          loadBrowserOptions(true);
         }} else {{
-          modalMkTxt.textContent = (data.job && data.job.message) || "Waiting for Google Messages pairing in the opened browser window…";
+          modalMkTxt.textContent = (data.job && data.job.message) || "Waiting for Google Messages pairing in your browser…";
           toast("Pairing started for '" + (data.alias || alias) + "'");
           await loadAccounts(true);
         }}
@@ -1436,6 +1739,61 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
         modalStatus.className = "modal-status active err";
         modalStatus.textContent = "Request failed: " + err.message;
         submitBtn.disabled = false;
+        isoBtn.disabled = false;
+      }}
+    }}
+
+    document.getElementById("add-account-form").addEventListener("submit", (ev) => {{
+      ev.preventDefault();
+      submitAddAccount(true);
+    }});
+
+    document.getElementById("btn-submit-isolated").addEventListener("click", () => {{
+      submitAddAccount(false);
+    }});
+
+    document.getElementById("btn-modal-open-remote-debugging").addEventListener("click", async () => {{
+      const chosen = getSelectedBrowserObj();
+      const statusEl = document.getElementById("modal-live-setup-status");
+      if (statusEl) statusEl.textContent = "Opening remote debugging settings in " + (chosen.name || "your browser") + "…";
+      try {{
+        const res = await fetch("/api/v1/auth/open-remote-debugging", {{
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({{ browser: chosen.id }}),
+        }});
+        const data = await res.json();
+        if (res.ok && !data.error) {{
+          if (statusEl) statusEl.textContent = "Opened " + data.inspect_url + " in " + data.browser_name + ". Check 'Allow remote debugging for this browser instance' — checking automatically…";
+          loadBrowserOptions(true);
+        }} else if (statusEl) {{
+          statusEl.textContent = data.error || "Could not open browser settings.";
+        }}
+      }} catch (err) {{
+        if (statusEl) statusEl.textContent = "Request failed: " + err.message;
+      }}
+    }});
+
+    document.getElementById("btn-modal-copy-remote-url").addEventListener("click", async () => {{
+      const chosen = getSelectedBrowserObj();
+      const url = chosen.remote_debugging_url || (chosen.id === "msedge" ? "edge://inspect/#remote-debugging" : "chrome://inspect/#remote-debugging");
+      try {{
+        await navigator.clipboard.writeText(url);
+        toast("Copied " + url);
+      }} catch (_err) {{
+        toast("URL: " + url);
+      }}
+    }});
+
+    document.getElementById("btn-modal-check-live").addEventListener("click", async () => {{
+      const statusEl = document.getElementById("modal-live-setup-status");
+      if (statusEl) statusEl.textContent = "Checking for active live browser profile…";
+      await loadBrowserOptions(true);
+      const chosen = getSelectedBrowserObj();
+      if (statusEl) {{
+        statusEl.textContent = chosen.live_attach_ready
+          ? ("Live " + chosen.name + " profile detected!")
+          : ("Not detected yet in " + chosen.name + " — make sure 'Allow remote debugging for this browser instance' is checked.");
       }}
     }});
 
@@ -1741,6 +2099,9 @@ class HostingManager:
         email = str(payload.get("email") or "").strip()
         labels = _parse_labels_input(payload.get("label"), payload.get("labels"))
         make_default = bool(payload.get("make_default", False))
+        browser_arg = str(payload.get("browser") or "").strip() or None
+        raw_use_live = payload.get("use_live_browser", True)
+        use_live_browser: bool | None = None if raw_use_live is None else bool(raw_use_live)
 
         store = self._account_store()
 
@@ -1781,21 +2142,36 @@ class HostingManager:
                 },
             )
 
+        try:
+            chosen_browser = resolve_browser_choice(
+                browser_arg,
+                state_dir=self.state_dir,
+                require_chromium=True,
+            )
+        except ValueError as exc:
+            return int(HTTPStatus.BAD_REQUEST), {"error": str(exc)}
+        chosen_bid = str(chosen_browser.get("id") or "chrome")
+        chosen_bname = str(chosen_browser.get("name") or "Google Chrome")
+
         job_id = f"connect_{secrets.token_hex(6)}"
+        live_prefix = (
+            f"Attaching to your live {chosen_bname} window for '{slug}' (click 'Allow' if prompted)."
+            if use_live_browser is not False
+            else f"Opening dedicated {chosen_bname} profile for '{slug}'."
+        )
         if pairing_method == "qr":
             start_msg = (
-                f"Opening isolated browser for '{slug}'. On your phone open Google Messages → "
+                f"{live_prefix} On your phone open Google Messages → "
                 "Device pairing → QR code scanner, scan the code, and check 'Remember this computer'."
             )
         elif pairing_method == "google_account":
             start_msg = (
-                f"Opening isolated browser for '{slug}'. Sign in to your Google Account and tap "
+                f"{live_prefix} Confirm your Google Account and tap "
                 "the matching emoji prompt on your Android phone."
             )
         else:
             start_msg = (
-                f"Opening isolated browser for Google Fi Sync ('{slug}'). Sign in on "
-                "messages.google.com/web to complete pairing."
+                f"{live_prefix} Sign in on messages.google.com/web to complete Google Fi Sync pairing."
             )
 
         job_record: dict[str, Any] = {
@@ -1805,6 +2181,11 @@ class HostingManager:
             "mode": mode,
             "pairing_method": pairing_method,
             "phone_label": phone_label,
+            "browser": chosen_bid,
+            "browser_name": chosen_bname,
+            "auth_source": "",
+            "inspect_url": "",
+            "instructions": [],
             "status": "running",
             "message": start_msg,
             "error": "",
@@ -1829,7 +2210,22 @@ class HostingManager:
                     labels=labels,
                     headless=False,
                     make_default=make_default,
+                    browser=chosen_bid,
+                    use_live_browser=use_live_browser,
                 )
+                if isinstance(res, Mapping) and res.get("status") == "needs_remote_debugging_toggle":
+                    with self._connect_jobs_lock:
+                        job = self._connect_jobs.get(job_id)
+                        if job is not None:
+                            job["status"] = "needs_remote_debugging_toggle"
+                            job["browser"] = str(res.get("browser") or chosen_bid)
+                            job["browser_name"] = str(res.get("browser_name") or chosen_bname)
+                            job["inspect_url"] = str(res.get("inspect_url") or "")
+                            job["instructions"] = list(res.get("instructions") or [])
+                            job["message"] = str(res.get("message") or "")
+                            job["error"] = ""
+                            job["finished_at"] = _now_iso()
+                    return
                 safe_acct = _sanitize_account_dict(res.get("account") if isinstance(res, Mapping) else None)
                 if email and safe_acct and not safe_acct.get("email"):
                     try:
@@ -1840,10 +2236,12 @@ class HostingManager:
                     except Exception:
                         pass
                 final_alias = (safe_acct or {}).get("alias") or slug
+                auth_src = str(res.get("auth_source") or "") if isinstance(res, Mapping) else ""
                 with self._connect_jobs_lock:
                     job = self._connect_jobs.get(job_id)
                     if job is not None:
                         job["alias"] = final_alias
+                        job["auth_source"] = auth_src
                         job["status"] = "connected"
                         job["message"] = f"Account '{final_alias}' paired and ready."
                         job["error"] = ""
@@ -2163,6 +2561,22 @@ class HostingManager:
                     self._send_json(manager.list_accounts_payload(is_loopback_client=self._client_is_loopback()))
                     return
 
+                if path == "/api/v1/auth/browsers":
+                    if not self._enforce_access(require_auth_if_intranet=True):
+                        return
+                    self._send_json(
+                        {
+                            "browsers": detect_installed_browsers(),
+                            "preferred_browser": get_preferred_browser(manager.state_dir),
+                            "effective_browser": resolve_browser_choice(
+                                None,
+                                state_dir=manager.state_dir,
+                                require_chromium=False,
+                            ),
+                        }
+                    )
+                    return
+
                 if path == "/manifest.webmanifest":
                     if not self._enforce_access(require_auth_if_intranet=False):
                         return
@@ -2300,6 +2714,32 @@ class HostingManager:
                         )
                         self._send_json(res)
                         return
+
+                if path in ("/api/v1/auth/browser", "/api/v1/auth/open-remote-debugging"):
+                    if not self._client_is_loopback():
+                        self._send_json(
+                            {"error": "Browser auth configuration endpoints are strictly restricted to local loopback requests."},
+                            status=HTTPStatus.FORBIDDEN,
+                        )
+                        return
+                    body = self._read_json_body()
+                    if body is None:
+                        return
+                    try:
+                        if path == "/api/v1/auth/browser":
+                            res = set_preferred_browser(
+                                str(body.get("browser") or "") or None,
+                                state_dir=manager.state_dir,
+                            )
+                        else:
+                            res = open_remote_debugging_setup(
+                                str(body.get("browser") or "") or None,
+                                state_dir=manager.state_dir,
+                            )
+                        self._send_json(res)
+                    except ValueError as exc:
+                        self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                    return
 
                 if path in ("/api/v1/accounts/connect", "/api/v1/accounts/refresh", "/api/v1/accounts/action"):
                     if not self._client_is_loopback():

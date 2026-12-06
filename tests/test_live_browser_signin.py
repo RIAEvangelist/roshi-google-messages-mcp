@@ -1,0 +1,312 @@
+"""Regression tests for Roshi Live-Browser Google Web-Mode Sign-In Standard & Desktop App PWA matching."""
+
+from __future__ import annotations
+
+import json
+import socket
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+import pytest
+
+from gmessages_mcp import auth, client, desktop_app, hosting, policy, vault
+
+
+def _http_call(
+    port: int,
+    path: str,
+    *,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, str, dict[str, str]]:
+    url = f"http://127.0.0.1:{port}{path}"
+    req_headers = dict(headers or {})
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        req_headers.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=3.0) as resp:
+            return resp.status, resp.read().decode("utf-8", errors="replace"), dict(resp.headers.items())
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", errors="replace"), dict(exc.headers.items())
+
+
+def test_detect_live_browser_cdp_liveness_and_stale_ignore(tmp_path: Path) -> None:
+    """DevToolsActivePort is only detected when its loopback TCP port is actively listening."""
+    udir = tmp_path / "ChromeUserData"
+    udir.mkdir(parents=True, exist_ok=True)
+    port_file = udir / "DevToolsActivePort"
+
+    # Bind an ephemeral listening loopback TCP socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        live_port = srv.getsockname()[1]
+        port_file.write_text(f"{live_port}\n/devtools/browser/secret-guid-123\n", encoding="utf-8")
+
+        with mock.patch.object(auth, "_browser_user_data_dirs", return_value=[udir]):
+            info = auth.detect_live_browser_cdp("chrome")
+            assert info is not None
+            assert info["port"] == live_port
+            assert info["ws_url"] == f"ws://127.0.0.1:{live_port}/devtools/browser/secret-guid-123"
+
+    # Once socket closes, the stale DevToolsActivePort must be ignored
+    with mock.patch.object(auth, "_browser_user_data_dirs", return_value=[udir]):
+        assert auth.detect_live_browser_cdp("chrome") is None
+
+
+def test_remote_debugging_url_is_browser_accurate() -> None:
+    assert auth.get_remote_debugging_url("msedge") == "edge://inspect/#remote-debugging"
+    assert auth.get_remote_debugging_url("chrome") == "chrome://inspect/#remote-debugging"
+    assert auth.get_remote_debugging_url("brave") == "chrome://inspect/#remote-debugging"
+
+
+def test_auth_browsers_endpoints_never_leak_ws_url_and_enforce_loopback(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    mgr = hosting.HostingManager(state_dir=state_dir, status_provider=lambda: {"accounts_count": 0})
+    fake_browsers = [
+        {
+            "id": "chrome",
+            "name": "Google Chrome",
+            "executable_path": r"C:\fake\chrome.exe",
+            "playwright_channel": "chrome",
+            "is_chromium": True,
+            "supports_web_session": True,
+            "supports_app_window": True,
+            "live_attach_ready": True,
+            "remote_debugging_url": "chrome://inspect/#remote-debugging",
+            "source": "known_path",
+        },
+        {
+            "id": "msedge",
+            "name": "Microsoft Edge",
+            "executable_path": r"C:\fake\msedge.exe",
+            "playwright_channel": "msedge",
+            "is_chromium": True,
+            "supports_web_session": True,
+            "supports_app_window": True,
+            "live_attach_ready": False,
+            "remote_debugging_url": "edge://inspect/#remote-debugging",
+            "source": "known_path",
+        },
+    ]
+
+    with (
+        mock.patch.object(hosting, "register_async"),
+        mock.patch.object(auth, "detect_installed_browsers", return_value=fake_browsers),
+        mock.patch.object(hosting, "detect_installed_browsers", return_value=fake_browsers),
+    ):
+        mgr.start(port=0, bind_host="127.0.0.1")
+        try:
+            port = mgr.bound_port
+            assert port and port > 0
+
+            # GET /api/v1/auth/browsers returns safe info with zero ws_url/ws_path
+            code, body, _ = _http_call(port, "/api/v1/auth/browsers")
+            assert code == 200
+            assert "ws_url" not in body
+            assert "ws_path" not in body
+            assert "/devtools/browser/" not in body
+            data = json.loads(body)
+            assert len(data["browsers"]) == 2
+            assert data["browsers"][0]["id"] == "chrome"
+            assert data["browsers"][0]["live_attach_ready"] is True
+            assert data["browsers"][1]["remote_debugging_url"] == "edge://inspect/#remote-debugging"
+
+            # POST /api/v1/auth/browser persists preferred browser
+            code, body, _ = _http_call(port, "/api/v1/auth/browser", method="POST", payload={"browser": "msedge"})
+            assert code == 200
+            saved = json.loads(body)
+            assert saved["preferred_browser"] == "msedge"
+            assert auth.get_preferred_browser(state_dir) == "msedge"
+
+            # POST /api/v1/auth/open-remote-debugging uses browser-accurate URL
+            with mock.patch.object(auth, "open_url_in_browser", return_value={"opened": True}) as mock_open:
+                with mock.patch.object(auth, "detect_live_browser_cdp", return_value=None):
+                    code, body, _ = _http_call(
+                        port,
+                        "/api/v1/auth/open-remote-debugging",
+                        method="POST",
+                        payload={"browser": "msedge"},
+                    )
+                    assert code == 200
+                    rd = json.loads(body)
+                    assert rd["inspect_url"] == "edge://inspect/#remote-debugging"
+                    assert rd["opened_in_browser"] is True
+                    mock_open.assert_called_once()
+                    assert mock_open.call_args[0][0] == "edge://inspect/#remote-debugging"
+
+            # Non-loopback clients get strict 403 on browser auth mutation endpoints
+            mgr.enable_intranet(require_auth=False, rebind=False, sync_server_manager=False)
+            for ep in ("/api/v1/auth/browser", "/api/v1/auth/open-remote-debugging"):
+                code, _, _ = _http_call(
+                    port,
+                    ep,
+                    method="POST",
+                    payload={"browser": "chrome"},
+                    headers={"X-Forwarded-For": "192.168.1.99"},
+                )
+                assert code == 403
+        finally:
+            mgr.stop()
+
+
+def test_live_cdp_attach_cleans_up_temp_tab_and_detaches_without_closing_browser(tmp_path: Path) -> None:
+    """Live CDP attach opens one temp tab, captures encrypted cookies, closes temp tab, and calls cdp_browser.close()."""
+    store = auth.AccountStore(state_dir=tmp_path / "state")
+
+    existing_page = mock.MagicMock()
+    existing_page.url = "https://roshi.messages.local/"
+
+    temp_page = mock.MagicMock()
+    temp_page.url = "https://messages.google.com/web/conversations"
+    temp_page.locator.return_value.count.return_value = 0
+    temp_page.evaluate.side_effect = [True, "roshi@example.com"]
+
+    fake_ctx = mock.MagicMock()
+    fake_ctx.pages = [existing_page]
+
+    def _new_page() -> Any:
+        fake_ctx.pages.append(temp_page)
+        return temp_page
+
+    fake_ctx.new_page.side_effect = _new_page
+    fake_ctx.cookies.return_value = [
+        {"name": "SAPISID", "value": "secret-val", "domain": ".google.com", "path": "/"}
+    ]
+
+    fake_cdp_browser = mock.MagicMock()
+    fake_cdp_browser.contexts = [fake_ctx]
+
+    fake_pw = mock.MagicMock()
+    fake_pw.chromium.connect_over_cdp.return_value = fake_cdp_browser
+    fake_sync_pw = mock.MagicMock()
+    fake_sync_pw.__enter__.return_value = fake_pw
+    fake_sync_pw.__exit__.return_value = None
+
+    fake_browser_desc = {
+        "id": "chrome",
+        "name": "Google Chrome",
+        "executable_path": r"C:\fake\chrome.exe",
+        "playwright_channel": "chrome",
+        "is_chromium": True,
+        "supports_web_session": True,
+    }
+    fake_live_cdp = {
+        "browser_id": "chrome",
+        "port": 9222,
+        "ws_url": "ws://127.0.0.1:9222/devtools/browser/test-id",
+        "source": "devtools_active_port",
+    }
+
+    with (
+        mock.patch.dict("sys.modules", {"playwright.sync_api": mock.MagicMock(sync_playwright=lambda: fake_sync_pw)}),
+        mock.patch.object(auth, "resolve_browser_choice", return_value=fake_browser_desc),
+        mock.patch.object(auth, "detect_live_browser_cdp", return_value=fake_live_cdp),
+    ):
+        res = auth.browser_login_google_messages(
+            store,
+            alias="personal",
+            mode="web",
+            pairing_method="qr",
+            use_live_browser=True,
+            headless=False,
+        )
+
+    assert res["status"] == "connected"
+    assert res["auth_source"] == "live_browser_cdp"
+    assert res["browser"] == "chrome"
+    fake_pw.chromium.connect_over_cdp.assert_called_once_with(
+        "ws://127.0.0.1:9222/devtools/browser/test-id",
+        timeout=60_000,
+    )
+    temp_page.close.assert_called_once()
+    fake_cdp_browser.close.assert_called_once()
+
+    # Cookies were saved encrypted via DPAPI / OS crypto
+    prof = store.get_account("personal")
+    assert prof.email == "roshi@example.com"
+    loaded = store.load_cookies(prof)
+    assert any(c["name"] == "SAPISID" for c in loaded)
+
+
+def test_isolated_fallback_uses_zero_unsupported_flags_and_hydrates_cookies(tmp_path: Path) -> None:
+    """Playwright persistent context MUST NOT pass --disable-blink-features=AutomationControlled and MUST hydrate cookies."""
+    state_dir = tmp_path / "state"
+    store = auth.AccountStore(state_dir=state_dir)
+    pol = policy.PrivacyPolicy(path=state_dir / "privacy_policy.json")
+    vlt = vault.MessagesVault(vault_dir=tmp_path / "vault", policy=pol)
+    prof = store.upsert_account(auth.AccountProfile(alias="personal", mode="web"))
+    store.save_cookies(
+        prof,
+        [{"name": "SAPISID", "value": "val123", "domain": ".google.com", "path": "/", "sameSite": "Lax"}],
+    )
+
+    fake_ctx = mock.MagicMock()
+    fake_pw = mock.MagicMock()
+    fake_pw.chromium.launch_persistent_context.return_value = fake_ctx
+
+    cli_obj = client.GoogleMessagesClient(store=store, policy=pol, vault=vlt)
+    with mock.patch.object(client, "detect_system_browser_channel", return_value=("chrome", None)):
+        ctx = cli_obj._open_web_context(fake_pw, prof, headless=True)
+
+    assert ctx is fake_ctx
+    kwargs = fake_pw.chromium.launch_persistent_context.call_args.kwargs
+    assert "args" not in kwargs or "--disable-blink-features=AutomationControlled" not in kwargs.get("args", [])
+    assert kwargs["ignore_default_args"] == ["--enable-automation", "--no-sandbox"]
+    fake_ctx.add_cookies.assert_called_once()
+    added = fake_ctx.add_cookies.call_args[0][0]
+    assert added[0]["name"] == "SAPISID"
+
+
+def test_desktop_app_never_false_matches_google_messages_pwa_or_passes_user_data_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`desktop_app._candidate_match_keys` must NEVER false-match Google's own `Messages.lnk` Chrome PWA."""
+    keys = desktop_app._candidate_match_keys(
+        desktop_app.APP_NAME,
+        desktop_app.APP_SHORT_NAME,
+        desktop_app.CANONICAL_HOSTNAME,
+    )
+    assert "messages" not in keys
+    assert not desktop_app._name_matches("Messages", keys)
+    assert not desktop_app._name_matches("Google Messages", keys)
+    assert desktop_app._name_matches("Roshi Messages", keys)
+    assert desktop_app._name_matches("Roshi's Google Messages", keys)
+
+    # Also verify chromeless --app launch does not isolate --user-data-dir or pass --no-proxy-server
+    fake_home = tmp_path / "home"
+    fake_appdata = fake_home / "AppData" / "Roaming"
+    fake_home.mkdir(parents=True, exist_ok=True)
+    fake_appdata.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.setenv("APPDATA", str(fake_appdata))
+    state_dir = tmp_path / "state"
+    mgr = hosting.HostingManager(state_dir=state_dir, status_provider=lambda: {"accounts_count": 0})
+    try:
+        with (
+            mock.patch.object(hosting, "register_async"),
+            mock.patch.object(
+                desktop_app,
+                "get_desktop_session_info",
+                return_value={"os": "win32", "desktop_name": "Default", "is_interactive_default": True, "warning": ""},
+            ),
+            mock.patch.object(desktop_app, "find_app_mode_browser", return_value=(r"C:\fake\chrome.exe", "Google Chrome")),
+            mock.patch.object(desktop_app, "_hostname_resolves", return_value=True),
+            mock.patch.object(desktop_app, "_promote_dashboard_window"),
+            mock.patch.object(desktop_app.subprocess, "Popen", return_value=mock.MagicMock(pid=999)) as mock_popen,
+        ):
+            res = desktop_app.open_dashboard_window(port=0, state_dir=state_dir, hosting_manager=mgr)
+            assert res["launched"] is True
+            cmd = mock_popen.call_args[0][0]
+            assert not any(arg.startswith("--user-data-dir=") for arg in cmd)
+            assert "--no-proxy-server" not in cmd
+    finally:
+        mgr.stop()
