@@ -2483,7 +2483,7 @@ class HostingManager:
         }
         if os.name == "nt":
             popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
-                subprocess, "DETACHED_PROCESS", 0
+                subprocess, "CREATE_NO_WINDOW", 0x08000000
             )
         else:
             popen_kwargs["start_new_session"] = True
