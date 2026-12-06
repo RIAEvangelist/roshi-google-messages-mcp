@@ -4078,8 +4078,27 @@ class HostingManager:
             cfg.port = target_port
             self.save_config(cfg)
 
-        cmd = [sys.executable, "-m", f"{PACKAGE_NAME}.cli", "hosting", "serve", "--port", str(target_port)]
+        _launch_py = sys.executable
+        _brand_env: dict[str, str] = {}
+        try:
+            from .process_identity import ensure_branded_launcher as _ebl
+            _vd = Path(sys.executable).resolve().parent.parent
+            if not (_vd / "pyvenv.cfg").exists():
+                _cand = Path.home() / ".cache" / "roshi-google-messages-mcp" / "venv"
+                if (_cand / "pyvenv.cfg").exists():
+                    _vd = _cand
+            _logo = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
+            _bexe, _benv = _ebl(plugin_id="roshi-google-messages-mcp", display_name="Roshi's Google Messages MCP", venv_dir=_vd, logo_png_path=_logo if _logo.exists() else None)
+            if _bexe.exists():
+                _launch_py = str(_bexe)
+                _brand_env.update(_benv)
+        except Exception:
+            pass
+        cmd = [_launch_py, "-m", f"{PACKAGE_NAME}.cli", "hosting", "serve", "--port", str(target_port)]
+        _env = os.environ.copy()
+        _env.update(_brand_env)
         popen_kwargs: dict[str, Any] = {
+            "env": _env,
             "stdin": subprocess.DEVNULL,
             "stdout": subprocess.DEVNULL,
             "stderr": subprocess.DEVNULL,

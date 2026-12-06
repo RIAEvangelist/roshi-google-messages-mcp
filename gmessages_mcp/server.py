@@ -1257,6 +1257,11 @@ def _register_roshi_ecosystem() -> None:
         pass
 
 def main() -> None:
+    try:
+        from .process_identity import apply_current_process_identity
+        apply_current_process_identity("roshi-google-messages-mcp", "Roshi's Google Messages MCP")
+    except Exception:
+        pass
     _register_roshi_ecosystem()
     mcp.run()
 
