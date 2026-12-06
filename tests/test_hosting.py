@@ -407,6 +407,7 @@ def test_browser_qr_emoji_connect_refresh_lifecycle_and_zero_cookie_leakage(tmp_
         make_default: bool = False,
         browser: str | None = None,
         use_live_browser: bool | None = None,
+        progress_cb: Any = None,
     ) -> dict[str, Any]:
         calls.append(
             {

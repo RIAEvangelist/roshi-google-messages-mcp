@@ -381,11 +381,14 @@ def _safe_job_snapshot(job: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "kind": str(job.get("kind") or "connect"),
         "alias": str(job.get("alias") or ""),
         "mode": str(job.get("mode") or "web"),
-        "pairing_method": str(job.get("pairing_method") or "qr"),
+        "pairing_method": str(job.get("pairing_method") or "google_account"),
         "phone_label": str(job.get("phone_label") or ""),
         "browser": str(job.get("browser") or ""),
         "browser_name": str(job.get("browser_name") or ""),
         "auth_source": str(job.get("auth_source") or ""),
+        "stage": str(job.get("stage") or ""),
+        "already_paired_in_browser": bool(job.get("already_paired_in_browser", False)),
+        "conversation_count": int(job.get("conversation_count") or 0),
         "inspect_url": str(job.get("inspect_url") or ""),
         "instructions": instructions,
         "status": str(job.get("status") or "running"),
@@ -396,6 +399,28 @@ def _safe_job_snapshot(job: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "account": _sanitize_account_dict(job.get("account"))
         if isinstance(job.get("account"), Mapping)
         else None,
+    }
+
+
+def _safe_sync_job_snapshot(job: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(job, Mapping):
+        return None
+    return {
+        "job_id": str(job.get("job_id") or ""),
+        "account": str(job.get("account") or ""),
+        "all_accounts": bool(job.get("all_accounts", False)),
+        "status": str(job.get("status") or "running"),
+        "stage": str(job.get("stage") or "connecting"),
+        "current": int(job.get("current") or 0),
+        "total": int(job.get("total") or 0),
+        "conversation": str(job.get("conversation") or ""),
+        "synced_conversations": int(job.get("synced_conversations") or 0),
+        "messages_fetched": int(job.get("messages_fetched") or 0),
+        "messages_added": int(job.get("messages_added") or 0),
+        "message": str(job.get("message") or ""),
+        "error": str(job.get("error") or ""),
+        "started_at": str(job.get("started_at") or ""),
+        "finished_at": str(job.get("finished_at") or ""),
     }
 
 
@@ -733,6 +758,133 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
     .live-setup-steps strong {{ color: var(--text); }}
     .live-setup-steps code {{ color: var(--cyan); font-family: var(--mono); }}
     .live-setup-status {{ font-size: 0.78rem; color: var(--cyan); margin-top: 6px; min-height: 1em; }}
+    /* Sanctuary Navigation Tabs & Messages Workbench */
+    .nav-tabs {{
+      display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px;
+      padding: 6px; border-radius: 14px;
+      background: rgba(15, 25, 41, 0.9); border: 1px solid var(--border);
+    }}
+    .nav-tab {{
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 9px 16px; border-radius: 10px; border: 1px solid transparent;
+      background: transparent; color: var(--muted); font-weight: 700; font-size: 0.88rem; cursor: pointer;
+    }}
+    .nav-tab:hover {{ color: var(--text); border-color: rgba(56, 189, 248, 0.3); transform: none; }}
+    .nav-tab.active {{
+      background: linear-gradient(135deg, rgba(212, 168, 83, 0.22), rgba(56, 189, 248, 0.14));
+      border-color: rgba(212, 168, 83, 0.55); color: var(--gold-bright);
+    }}
+    .nav-count {{
+      padding: 1px 7px; border-radius: 999px; font-size: 0.74rem;
+      background: rgba(8, 16, 28, 0.75); border: 1px solid rgba(147, 164, 189, 0.28); color: var(--cyan);
+    }}
+    .tab-panel {{ display: none; }}
+    .tab-panel.active {{ display: block; }}
+    .msg-toolbar {{
+      display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin-bottom: 14px;
+    }}
+    .msg-toolbar input[type="search"], .msg-toolbar select {{
+      background: #07101d; color: var(--text); border: 1px solid rgba(147, 164, 189, 0.32);
+      border-radius: 9px; padding: 9px 11px; font-size: 0.88rem;
+    }}
+    .msg-toolbar input[type="search"] {{ flex: 1; min-width: 210px; }}
+    .msg-toolbar input:focus, .msg-toolbar select:focus {{ outline: none; border-color: var(--cyan); }}
+    .msg-check {{ display: inline-flex; align-items: center; gap: 6px; font-size: 0.82rem; color: var(--muted); cursor: pointer; }}
+    .workbench {{
+      display: grid; grid-template-columns: 310px 1fr; gap: 14px; min-height: 500px;
+    }}
+    @media (max-width: 820px) {{
+      .workbench {{ grid-template-columns: 1fr; }}
+    }}
+    .wb-pane {{
+      background: rgba(8, 16, 28, 0.78); border: 1px solid rgba(56, 189, 248, 0.2);
+      border-radius: 14px; display: flex; flex-direction: column; overflow: hidden;
+      max-height: 640px;
+    }}
+    .wb-pane-head {{
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 11px 14px; border-bottom: 1px solid rgba(147, 164, 189, 0.14);
+      background: rgba(15, 25, 41, 0.88);
+    }}
+    .wb-pane-head h3 {{ margin: 0; font-size: 0.92rem; color: var(--gold-bright); }}
+    .wb-pane-sub {{ font-size: 0.77rem; color: var(--muted); }}
+    .conv-filter-bar {{
+      display: flex; gap: 8px; align-items: center; padding: 9px 10px;
+      border-bottom: 1px solid rgba(147, 164, 189, 0.12);
+    }}
+    .conv-filter-bar input {{
+      flex: 1; background: #060c16; color: var(--text); border: 1px solid rgba(147, 164, 189, 0.25);
+      border-radius: 8px; padding: 6px 9px; font-size: 0.82rem;
+    }}
+    .conv-list {{ overflow-y: auto; flex: 1; padding: 6px; display: flex; flex-direction: column; gap: 5px; }}
+    .conv-item {{
+      text-align: left; width: 100%; padding: 10px 11px; border-radius: 10px;
+      background: transparent; border: 1px solid transparent; color: var(--text); cursor: pointer;
+    }}
+    .conv-item:hover {{ background: rgba(56, 189, 248, 0.08); border-color: rgba(56, 189, 248, 0.25); transform: none; }}
+    .conv-item.active {{
+      background: rgba(212, 168, 83, 0.14); border-color: rgba(212, 168, 83, 0.52);
+    }}
+    .conv-top {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; }}
+    .conv-name {{ font-weight: 700; font-size: 0.88rem; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+    .conv-time {{ font-size: 0.72rem; color: var(--muted); flex-shrink: 0; }}
+    .conv-snippet {{
+      font-size: 0.78rem; color: var(--muted); margin-top: 3px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }}
+    .conv-meta {{ display: flex; align-items: center; gap: 6px; margin-top: 5px; font-size: 0.7rem; color: var(--muted); }}
+    .unread-dot {{ width: 8px; height: 8px; border-radius: 50%; background: var(--cyan); display: inline-block; }}
+    .thread-body {{
+      overflow-y: auto; flex: 1; padding: 14px; display: flex; flex-direction: column; gap: 10px;
+    }}
+    .wb-empty {{
+      margin: auto; text-align: center; padding: 28px 20px; color: var(--muted); font-size: 0.88rem; max-width: 420px;
+    }}
+    .wb-empty strong {{ color: var(--gold-bright); display: block; margin-bottom: 6px; font-size: 0.98rem; }}
+    .msg-bubble-row {{ display: flex; flex-direction: column; max-width: 82%; }}
+    .msg-bubble-row.in {{ align-self: flex-start; }}
+    .msg-bubble-row.out {{ align-self: flex-end; align-items: flex-end; }}
+    .msg-bubble {{
+      padding: 9px 13px; border-radius: 14px; font-size: 0.88rem; line-height: 1.48;
+      white-space: pre-wrap; word-break: break-word;
+      background: #132238; border: 1px solid rgba(56, 189, 248, 0.24); color: var(--text);
+    }}
+    .msg-bubble-row.out .msg-bubble {{
+      background: linear-gradient(135deg, rgba(212, 168, 83, 0.24), rgba(181, 137, 50, 0.16));
+      border-color: rgba(212, 168, 83, 0.48); color: #fef9ed;
+    }}
+    .msg-bubble-meta {{
+      font-size: 0.72rem; color: var(--muted); margin-top: 4px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+    }}
+    .msg-att-pill {{
+      display: inline-flex; align-items: center; gap: 5px; margin-top: 6px;
+      padding: 3px 8px; border-radius: 8px; font-size: 0.75rem;
+      background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.3); color: #bae6fd;
+    }}
+    .search-hit {{
+      padding: 11px 13px; border-radius: 11px; text-align: left; width: 100%;
+      background: rgba(15, 25, 41, 0.88); border: 1px solid rgba(56, 189, 248, 0.22);
+      color: var(--text); cursor: pointer;
+    }}
+    .search-hit:hover {{ border-color: var(--gold); transform: none; }}
+    .search-hit-head {{ display: flex; justify-content: space-between; gap: 8px; font-size: 0.8rem; color: var(--gold-bright); font-weight: 700; margin-bottom: 4px; }}
+    .search-hit-body {{ font-size: 0.86rem; color: var(--text); white-space: pre-wrap; word-break: break-word; }}
+    .search-hit mark {{ background: rgba(212, 168, 83, 0.35); color: #fff; padding: 0 2px; border-radius: 3px; }}
+    /* Modal Pairing Complete Celebration Panel */
+    .pairing-success-panel {{
+      display: none; padding: 20px 18px; border-radius: 16px; text-align: center;
+      background: linear-gradient(155deg, rgba(16, 185, 129, 0.16), rgba(212, 168, 83, 0.12));
+      border: 1px solid rgba(52, 211, 153, 0.55);
+    }}
+    .pairing-success-panel.active {{ display: block; }}
+    .pairing-success-icon {{
+      width: 56px; height: 56px; margin: 0 auto 10px; border-radius: 50%;
+      display: flex; align-items: center; justify-content: center; font-size: 1.8rem; font-weight: 800;
+      background: rgba(52, 211, 153, 0.22); border: 2px solid #34d399; color: #6ee7b7;
+    }}
+    .pairing-success-panel h3 {{ margin: 0 0 8px; font-size: 1.2rem; color: #a7f3d0; }}
+    .pairing-success-msg {{ font-size: 0.9rem; color: var(--text); line-height: 1.5; margin: 0 0 14px; }}
+    .pairing-success-badges {{ display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; margin-bottom: 16px; }}
     footer {{ text-align: center; color: var(--muted); font-size: 0.82rem; margin-top: 26px; }}
   </style>
 </head>
@@ -789,6 +941,107 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       </div>
     </section>
 
+    <nav class="nav-tabs" role="tablist" aria-label="Sanctuary Views">
+      <button type="button" class="nav-tab active" data-tab="messages" role="tab" aria-selected="true">
+        <span>Messages &amp; Search</span>
+        <span class="nav-count" id="tab-badge-messages">0</span>
+      </button>
+      <button type="button" class="nav-tab" data-tab="accounts" role="tab" aria-selected="false">
+        <span>Accounts</span>
+        <span class="nav-count" id="tab-badge-accounts">0</span>
+      </button>
+      <button type="button" class="nav-tab" data-tab="hosting" role="tab" aria-selected="false">
+        <span>Hosting &amp; MCP</span>
+      </button>
+    </nav>
+
+    <div id="tab-messages" class="tab-panel active">
+      <section class="card" style="margin-bottom:20px;">
+        <div class="card-head">
+          <div>
+            <h2>Messages Vault &amp; Full-Text Search</h2>
+            <div class="card-sub">
+              Sync SMS, MMS &amp; RCS from your connected Google Messages account into your local SHA-256 SQLite FTS5 vault and browse or search instantly (with automatic 2FA OTP &amp; PII redaction).
+            </div>
+          </div>
+          <div class="card-actions">
+            <button id="btn-sync-messages" class="primary" type="button">↻ Sync Messages Now</button>
+            <button id="btn-reload-vault" class="btn-sm" type="button">Reload Vault</button>
+          </div>
+        </div>
+
+        <div id="sync-job-banner" class="job-banner" role="status" aria-live="polite">
+          <div class="job-banner-left">
+            <div id="sync-job-mokugyo" class="mokugyo-stage">
+              <span class="mokugyo-ripple"></span>
+              <img class="mokugyo-body" src="/assets/mokugyo.png" alt="Zen mokugyo" />
+              <img class="mokugyo-mallet" src="/assets/mokugyo-mallet.png" alt="Mallet" />
+            </div>
+            <div id="sync-job-text">Syncing messages…</div>
+          </div>
+          <button id="btn-dismiss-sync-job" class="btn-sm" type="button" style="display:none;">Dismiss</button>
+        </div>
+
+        <form id="vault-search-form" class="msg-toolbar">
+          <select id="vault-account-filter" aria-label="Filter by account">
+            <option value="">All Accounts</option>
+          </select>
+          <input id="vault-search-input" type="search" placeholder="Search messages, contacts, phone numbers (FTS5)…" autocomplete="off" />
+          <select id="vault-protocol-filter" aria-label="Filter by protocol">
+            <option value="">All Protocols</option>
+            <option value="RCS">RCS</option>
+            <option value="SMS">SMS</option>
+            <option value="MMS">MMS</option>
+          </select>
+          <label class="msg-check">
+            <input id="vault-media-only" type="checkbox" />
+            <span>Has Media</span>
+          </label>
+          <button id="btn-vault-search" class="primary btn-sm" type="submit">Search</button>
+          <button id="btn-vault-clear" class="btn-sm" type="button" style="display:none;">Clear</button>
+        </form>
+
+        <div class="workbench">
+          <div class="wb-pane">
+            <div class="wb-pane-head">
+              <h3>Conversations</h3>
+              <span class="wb-pane-sub" id="conv-count-label">0 threads</span>
+            </div>
+            <div class="conv-filter-bar">
+              <input id="conv-filter-input" type="search" placeholder="Filter conversations…" autocomplete="off" />
+              <label class="msg-check"><input id="conv-unread-only" type="checkbox" /><span>Unread</span></label>
+            </div>
+            <div id="conv-list" class="conv-list">
+              <div class="wb-empty">
+                <strong>Loading vault conversations…</strong>
+                Click <strong>↻ Sync Messages Now</strong> to pull your live threads from Google Messages.
+              </div>
+            </div>
+          </div>
+
+          <div class="wb-pane">
+            <div class="wb-pane-head">
+              <div>
+                <h3 id="thread-title">Select a Conversation</h3>
+                <div class="wb-pane-sub" id="thread-subtitle">Browse threads on the left or search across all synced messages above.</div>
+              </div>
+              <div class="card-actions">
+                <button id="btn-back-to-thread" class="btn-sm" type="button" style="display:none;">Back to Thread</button>
+                <button id="btn-refresh-thread" class="btn-sm" type="button" style="display:none;">Refresh</button>
+              </div>
+            </div>
+            <div id="thread-body" class="thread-body">
+              <div class="wb-empty">
+                <strong>Your Local SMS, MMS &amp; RCS Sanctuary</strong>
+                Sync your connected account to browse conversations, read threads, and run instant FTS5 searches locally.
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div id="tab-accounts" class="tab-panel">
     <section class="card accounts-card" id="accounts-card">
       <div class="card-head">
         <div>
@@ -822,7 +1075,9 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
         </div>
       </div>
     </section>
+    </div>
 
+    <div id="tab-hosting" class="tab-panel">
     <section class="two-col">
       <div class="card">
         <h2>Exposure &amp; Intranet Control</h2>
@@ -868,6 +1123,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
 # Canonical Dashboard: {canonical}
 # Streamable HTTP MCP Path: /mcp</pre>
     </section>
+    </div>
 
     <footer>
       Roshi Sanctuary Hosting · Strictly Local-Only by Default · Controlled via <a href="{sm_url}">Roshi Server Manager</a>
@@ -888,9 +1144,21 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
         <button id="btn-close-modal" class="btn-sm" type="button" aria-label="Close modal">✕</button>
       </div>
 
+      <div id="modal-pairing-success" class="pairing-success-panel" role="status" aria-live="polite">
+        <div class="pairing-success-icon">&#10003;</div>
+        <h3 id="pairing-success-title">Device Pairing Complete!</h3>
+        <p id="pairing-success-msg" class="pairing-success-msg"></p>
+        <div id="pairing-success-badges" class="pairing-success-badges"></div>
+        <div class="btn-row" style="justify-content:center;margin-top:4px;">
+          <button id="btn-success-sync-now" class="primary" type="button">↻ Sync Messages Now &amp; View Inbox</button>
+          <button id="btn-success-done" type="button">Done</button>
+        </div>
+      </div>
+
+      <div id="modal-pairing-body">
       <div class="summary-strip">
-        <div><strong>Live Browser Profile First:</strong> Opens <code>messages.google.com/web</code> as a tab directly in your already-open signed-in browser (zero sandboxed Chrome, zero password re-typing) and stores cookies encrypted via OS DPAPI/Keychain.</div>
-        <div><strong>Loopback-Only Security:</strong> Pairing runs strictly on your local machine; raw session cookies and CDP endpoints are never exposed to AI models or LAN clients.</div>
+        <div><strong>Live Browser First (No QR Needed if Already Signed In):</strong> Attaches to your already-open Chrome/Edge profile so you reuse your existing Google Messages pairing with zero password re-typing. Need to pair a different phone via QR code? Choose <strong>QR Code Device Pairing</strong> below.</div>
+        <div><strong>Loopback-Only Security:</strong> Pairing runs strictly on your local machine; cookies are encrypted with OS DPAPI/Keychain and never exposed to AI models or LAN clients.</div>
       </div>
 
       <fieldset class="modal-browser-picker" id="connect-browser-fieldset">
@@ -925,13 +1193,13 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       </fieldset>
 
       <div class="method-grid" id="method-grid">
-        <button type="button" class="method-tile selected" data-mode="web" data-method="qr">
-          <span class="mt-title">QR Code Device Pairing</span>
-          <span class="mt-desc">Scan QR in Google Messages on your phone &amp; check "Remember this computer".</span>
+        <button type="button" class="method-tile selected" data-mode="web" data-method="google_account">
+          <span class="mt-title">Live Browser / Google Account (Recommended)</span>
+          <span class="mt-desc">Reuses your active Google Messages session in Chrome (zero QR scan if already paired) or pairs via emoji prompt.</span>
         </button>
-        <button type="button" class="method-tile" data-mode="web" data-method="google_account">
-          <span class="mt-title">Google Account Emoji Pairing</span>
-          <span class="mt-desc">Reuse your signed-in Google Account and tap the matching emoji prompt on your Android phone.</span>
+        <button type="button" class="method-tile" data-mode="web" data-method="qr">
+          <span class="mt-title">QR Code Device Pairing (New Phone)</span>
+          <span class="mt-desc">Opens a dedicated QR code pairing window so you can scan from a separate phone &amp; check "Remember this computer".</span>
         </button>
         <button type="button" class="method-tile" data-mode="fi" data-method="fi">
           <span class="mt-title">Google Fi Sync</span>
@@ -944,7 +1212,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       </div>
 
       <div id="method-hint" class="method-hint">
-        <strong>QR Code Pairing:</strong> Opens <code>messages.google.com/web</code> inside your chosen browser. On your phone open <strong>Google Messages → Device pairing → QR code scanner</strong>, scan the QR code, and check <strong>"Remember this computer"</strong>.
+        <strong>Live Browser / Google Account:</strong> Attaches to your open Chrome window and connects directly to <code>messages.google.com/web</code>.
       </div>
 
       <form id="add-account-form">
@@ -974,7 +1242,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
         </label>
 
         <div class="btn-row" style="margin-top:8px;">
-          <button id="btn-submit-account" class="primary" type="submit">Pair in Live Google Chrome</button>
+          <button id="btn-submit-account" class="primary" type="submit">Connect via Live Google Chrome</button>
           <button id="btn-submit-isolated" type="button" title="Use a separate dedicated browser profile instead of your live browser">Launch Dedicated Isolated Profile</button>
           <button id="btn-cancel-modal" type="button">Cancel</button>
         </div>
@@ -989,6 +1257,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
         <div id="modal-mokugyo-text">Waiting for Google Messages pairing to finish…</div>
       </div>
       <div id="modal-status" class="modal-status"></div>
+      </div>
     </div>
   </div>
 
@@ -998,12 +1267,20 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
     let accountsData = {{ accounts: [], default_account: null, active_job: null, is_loopback_client: !!currentState.is_loopback_client }};
     let browserInfo = {{ browsers: [], preferred_browser: null, effective_browser: {{ id: "chrome", name: "Google Chrome", live_attach_ready: false, remote_debugging_url: "chrome://inspect/#remote-debugging" }} }};
     let selectedMode = "web";
-    let selectedMethod = "qr";
+    let selectedMethod = "google_account";
     let selectedBrowserId = "chrome";
     let accountPollTimer = null;
+    let syncPollTimer = null;
     let liveBrowserWatchTimer = null;
     let browserSaveSeq = 0;
     let dismissedJobId = "";
+    let dismissedSyncJobId = "";
+    let lastConnectedAccountAlias = "";
+    let vaultConversations = [];
+    let activeConversation = null;
+    let isSearchMode = false;
+    let lastSyncJobState = null;
+    let activeTab = "messages";
 
     function escHtml(val) {{
       return String(val ?? "")
@@ -1170,25 +1447,28 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
     }});
 
     const METHOD_INFO = {{
-      "web:qr": {{
-        hintLive: '<strong>QR Code Pairing (Live Browser):</strong> Opens <code>messages.google.com/web</code> in a tab inside your already-open <strong>__BROWSER__</strong> (click <strong>Allow</strong> if prompted). If already paired there, it connects immediately; otherwise scan the QR code in Google Messages on your phone.',
-        hintIso: '<strong>QR Code Pairing:</strong> Opens <code>messages.google.com/web</code> in <strong>__BROWSER__</strong>. On your phone open <strong>Google Messages → Device pairing → QR code scanner</strong>, scan the QR code, and check <strong>"Remember this computer"</strong>.',
-        btnLive: "Pair in Live __BROWSER__ (QR Code)",
-        btnIso: "Open __BROWSER__ & Pair QR Code",
-        placeholder: "e.g. personal, work-phone",
-      }},
       "web:google_account": {{
-        hintLive: '<strong>Google Account Emoji Pairing (Live Browser):</strong> Opens <code>messages.google.com/web</code> directly in your already signed-in <strong>__BROWSER__</strong> (zero password re-typing; click <strong>Allow</strong> if prompted) and lets you tap the matching emoji on your Android phone.',
+        hintLive: '<strong>Live Browser / Google Account (Recommended):</strong> Attaches to your already-open <strong>__BROWSER__</strong> (click <strong>Allow</strong> if Chrome prompts) and connects to <code>messages.google.com/web</code>. If you are already paired there, it completes automatically with <strong>no QR scan needed</strong>; otherwise tap the matching emoji on your Android phone.',
         hintIso: '<strong>Google Account Emoji Pairing:</strong> Opens <code>messages.google.com/web</code> in <strong>__BROWSER__</strong>. Sign in with your Google Account and tap the matching emoji prompt on your Android phone.',
-        btnLive: "Pair in Live __BROWSER__ (Emoji)",
+        btnLive: "Connect via Live __BROWSER__",
         btnIso: "Open __BROWSER__ & Pair via Emoji",
-        placeholder: "e.g. personal, pixel-9",
+        defaultUseLive: true,
+        placeholder: "e.g. personal, roshi, pixel-9",
+      }},
+      "web:qr": {{
+        hintLive: '<strong>QR Code Device Pairing (New Phone):</strong> Opens a fresh <strong>__BROWSER__</strong> window directly at <code>messages.google.com/web/authentication</code> so the <strong>QR code always appears</strong> (because your already-signed-in Chrome skips the QR screen). On your phone open <strong>Google Messages → Device pairing → QR code scanner</strong>, scan the QR code, and check <strong>"Remember this computer"</strong>.',
+        hintIso: '<strong>QR Code Device Pairing:</strong> Opens a dedicated <strong>__BROWSER__</strong> window directly at <code>messages.google.com/web/authentication</code>. On your phone open <strong>Google Messages → Device pairing → QR code scanner</strong>, scan the QR code, and check <strong>"Remember this computer"</strong>.',
+        btnLive: "Open QR Code Window (__BROWSER__)",
+        btnIso: "Open QR Code Window (__BROWSER__)",
+        defaultUseLive: false,
+        placeholder: "e.g. work-phone, second-sim",
       }},
       "fi:fi": {{
         hintLive: '<strong>Google Fi Sync (Live Browser):</strong> Opens <code>messages.google.com/web</code> in your already signed-in <strong>__BROWSER__</strong> to pair Google Fi Sync (syncs SMS/MMS even when your phone is offline).',
         hintIso: '<strong>Google Fi Sync:</strong> Opens <code>messages.google.com/web</code> in <strong>__BROWSER__</strong> to sign into Google Fi Sync (syncs SMS/MMS even when your phone is offline).',
         btnLive: "Connect Google Fi in Live __BROWSER__",
         btnIso: "Open __BROWSER__ for Google Fi Sync",
+        defaultUseLive: true,
         placeholder: "e.g. fi-line, personal-fi",
       }},
       "local:local": {{
@@ -1196,9 +1476,30 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
         hintIso: '<strong>Local Backup Archive:</strong> Registers instantly with zero browser window. Ideal for importing Android <em>SMS Backup &amp; Restore</em> XML files or Google Takeout archives into your local SHA-256 vault.',
         btnLive: "Register Local Archive Instantly",
         btnIso: "Register Local Archive Instantly",
+        defaultUseLive: false,
         placeholder: "e.g. archive, old-phone-backup",
       }},
     }};
+
+    function switchTab(tabName) {{
+      activeTab = tabName || "messages";
+      document.querySelectorAll(".nav-tab").forEach((btn) => {{
+        const on = btn.dataset.tab === activeTab;
+        btn.classList.toggle("active", on);
+        btn.setAttribute("aria-selected", on ? "true" : "false");
+      }});
+      ["messages", "accounts", "hosting"].forEach((t) => {{
+        const p = document.getElementById("tab-" + t);
+        if (p) p.classList.toggle("active", t === activeTab);
+      }});
+      if (activeTab === "messages") {{
+        loadVaultConversations(true);
+      }}
+    }}
+
+    document.querySelectorAll(".nav-tab").forEach((btn) => {{
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    }});
 
     function modeBadgeText(acct) {{
       if (acct.mode === "local" || acct.pairing_method === "local") return "Local Archive";
@@ -1303,13 +1604,17 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       const openBtn = document.getElementById("btn-modal-open-remote-debugging");
       if (openBtn) openBtn.textContent = "Open " + inspectUrl + " in " + bName;
 
-      const info = METHOD_INFO[selectedMode + ":" + selectedMethod] || METHOD_INFO["web:qr"];
+      const info = METHOD_INFO[selectedMode + ":" + selectedMethod] || METHOD_INFO["web:google_account"];
+      const isQrMode = selectedMode === "web" && selectedMethod === "qr";
       const hintTpl = liveReady ? info.hintLive : info.hintIso;
-      const btnTpl = (isLocal || liveReady) ? info.btnLive : ("Enable & " + info.btnLive);
+      const btnTpl = (isLocal || isQrMode || liveReady) ? info.btnLive : ("Enable & " + info.btnLive);
       document.getElementById("method-hint").innerHTML = hintTpl.split("__BROWSER__").join(escHtml(bName));
       const submitBtn = document.getElementById("btn-submit-account");
       if (submitBtn && !submitBtn.disabled) {{
         submitBtn.textContent = btnTpl.split("__BROWSER__").join(bName);
+      }}
+      if (isoBtn && !isLocal) {{
+        isoBtn.textContent = isQrMode ? ("Use Live " + bName + " Instead") : "Launch Dedicated Isolated Profile";
       }}
       document.getElementById("acct-alias").placeholder = info.placeholder;
 
@@ -1370,11 +1675,41 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       updateModalBrowserUI();
     }}
 
+    function showModalSuccessPanel(title, message, accountObj, jobObj) {{
+      const bodyEl = document.getElementById("modal-pairing-body");
+      const succEl = document.getElementById("modal-pairing-success");
+      if (bodyEl) bodyEl.style.display = "none";
+      if (succEl) succEl.classList.add("active");
+      document.getElementById("pairing-success-title").textContent = title || "Device Pairing Complete!";
+      document.getElementById("pairing-success-msg").textContent = message || "Your Google Messages account is connected and encrypted.";
+      const acct = accountObj || {{}};
+      lastConnectedAccountAlias = acct.alias || (jobObj && jobObj.alias) || "";
+      const badges = [];
+      if (lastConnectedAccountAlias) badges.push('<span class="badge gold">' + escHtml(lastConnectedAccountAlias) + '</span>');
+      if (acct.email) badges.push('<span class="badge">' + escHtml(acct.email) + '</span>');
+      if (acct.pairing_method) badges.push('<span class="badge">' + escHtml(modeBadgeText(acct)) + '</span>');
+      if (acct.auth_source === "live_browser_cdp") badges.push('<span class="badge ok">Live Browser Profile</span>');
+      else if (acct.mode !== "local") badges.push('<span class="badge ok">Isolated Profile</span>');
+      if (acct.cookies_encrypted) badges.push('<span class="badge ok">OS DPAPI Encrypted</span>');
+      if (jobObj && jobObj.conversation_count > 0) badges.push('<span class="badge ok">' + escHtml(String(jobObj.conversation_count)) + ' Conversations Detected</span>');
+      document.getElementById("pairing-success-badges").innerHTML = badges.join("");
+      const syncNowBtn = document.getElementById("btn-success-sync-now");
+      if (syncNowBtn) syncNowBtn.style.display = (acct.mode === "local") ? "none" : "inline-block";
+    }}
+
+    function resetModalToForm() {{
+      const bodyEl = document.getElementById("modal-pairing-body");
+      const succEl = document.getElementById("modal-pairing-success");
+      if (bodyEl) bodyEl.style.display = "block";
+      if (succEl) succEl.classList.remove("active");
+    }}
+
     function openAddAccountModal() {{
       if (!accountsData.is_loopback_client && !currentState.is_loopback_client) {{
         toast("Adding accounts is strictly restricted to local loopback connections.");
         return;
       }}
+      resetModalToForm();
       document.getElementById("add-account-form").reset();
       document.getElementById("modal-mokugyo").classList.remove("active");
       const ms = document.getElementById("modal-status");
@@ -1385,7 +1720,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       document.getElementById("btn-submit-account").disabled = false;
       document.getElementById("btn-submit-isolated").disabled = false;
       document.getElementById("add-account-modal").classList.add("open");
-      selectConnectMethod("web", "qr");
+      selectConnectMethod("web", "google_account");
       loadBrowserOptions(false);
       document.getElementById("acct-alias").focus();
     }}
@@ -1452,13 +1787,17 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
         banner.className = "job-banner active ok";
         mk.style.display = "none";
         dismissBtn.style.display = "inline-block";
-        txt.textContent = job.message || ("Account '" + job.alias + "' ready.");
+        txt.textContent = job.message || ("Device pairing complete! Account '" + job.alias + "' ready.");
         if (modalOpen && job.kind === "connect") {{
           modalMk.classList.remove("active");
-          modalStatus.className = "modal-status active ok";
-          modalStatus.textContent = job.message || ("Account '" + job.alias + "' connected!");
           document.getElementById("btn-submit-account").disabled = false;
           document.getElementById("btn-submit-isolated").disabled = false;
+          showModalSuccessPanel(
+            "Device Pairing Complete!",
+            job.message || ("Account '" + job.alias + "' is paired and encrypted!"),
+            job.account,
+            job
+          );
         }}
       }} else if (job.status === "error") {{
         banner.className = "job-banner active err";
@@ -1484,9 +1823,21 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       addBtn.title = isLoopback ? "Connect a phone, Google Fi line, or local archive" : "Loopback-only action";
 
       document.getElementById("m-accounts").textContent = String(list.length);
+      document.getElementById("tab-badge-accounts").textContent = String(list.length);
       document.getElementById("m-default-account").textContent = accountsData.default_account
         ? ("Default: " + accountsData.default_account)
         : "Safe metadata only · zero secrets";
+
+      const acctSel = document.getElementById("vault-account-filter");
+      if (acctSel) {{
+        const prev = acctSel.value;
+        acctSel.innerHTML = '<option value="">All Accounts</option>' + list.map((a) =>
+          '<option value="' + escHtml(a.alias) + '">' + escHtml(a.alias + (a.email ? (" (" + a.email + ")") : "")) + '</option>'
+        ).join("");
+        if (list.some((a) => a.alias === prev)) acctSel.value = prev;
+      }}
+      const syncTopBtn = document.getElementById("btn-sync-messages");
+      if (syncTopBtn) syncTopBtn.disabled = !isLoopback || !list.some((a) => a.mode !== "local");
 
       const container = document.getElementById("accounts-list");
       if (!list.length) {{
@@ -1524,6 +1875,9 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
             : "";
 
           const dis = isLoopback ? "" : " disabled";
+          const syncBtn = acct.mode === "local"
+            ? ""
+            : '<button type="button" class="btn-sm primary" data-acct-act="sync" data-acct="' + aliasAttr + '"' + dis + '>↻ Sync Now</button>';
           const makeDefBtn = acct.is_default
             ? ""
             : '<button type="button" class="btn-sm" data-acct-act="set_default" data-acct="' + aliasAttr + '"' + dis + '>Make Default</button>';
@@ -1546,6 +1900,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
                  labelsHtml +
             '  </div>' +
             '  <div class="acct-actions">' +
+                 syncBtn +
                  makeDefBtn +
             '    <button type="button" class="btn-sm" data-acct-act="add_label" data-acct="' + aliasAttr + '"' + dis + '>+ Label</button>' +
                  verifyBtn +
@@ -1715,13 +2070,16 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
         }}
         if (data.status === "connected") {{
           modalMk.classList.remove("active");
-          modalStatus.className = "modal-status active ok";
-          modalStatus.textContent = "Local archive account '" + (data.alias || alias) + "' registered.";
           submitBtn.disabled = false;
           isoBtn.disabled = false;
           toast("Registered local archive '" + (data.alias || alias) + "'");
           await loadAccounts(true);
-          setTimeout(closeAddAccountModal, 900);
+          showModalSuccessPanel(
+            "Local Archive Registered!",
+            "Local backup archive account '" + (data.alias || alias) + "' is ready for SMS Backup & Restore XML or Takeout imports.",
+            data.account,
+            null
+          );
         }} else if (data.status === "needs_remote_debugging_toggle") {{
           modalMk.classList.remove("active");
           modalStatus.className = "modal-status active";
@@ -1745,11 +2103,24 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
 
     document.getElementById("add-account-form").addEventListener("submit", (ev) => {{
       ev.preventDefault();
-      submitAddAccount(true);
+      const info = METHOD_INFO[selectedMode + ":" + selectedMethod] || METHOD_INFO["web:google_account"];
+      submitAddAccount(info.defaultUseLive !== false);
     }});
 
     document.getElementById("btn-submit-isolated").addEventListener("click", () => {{
-      submitAddAccount(false);
+      const isQrMode = selectedMode === "web" && selectedMethod === "qr";
+      submitAddAccount(isQrMode ? true : false);
+    }});
+
+    document.getElementById("btn-success-done").addEventListener("click", () => {{
+      closeAddAccountModal();
+    }});
+
+    document.getElementById("btn-success-sync-now").addEventListener("click", () => {{
+      const targetAlias = lastConnectedAccountAlias || accountsData.default_account || "";
+      closeAddAccountModal();
+      switchTab("messages");
+      startVaultSync(targetAlias);
     }});
 
     document.getElementById("btn-modal-open-remote-debugging").addEventListener("click", async () => {{
@@ -1803,7 +2174,10 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       const act = btn.dataset.acctAct;
       const acct = decodeURIComponent(btn.dataset.acct || "");
       if (!acct) return;
-      if (act === "set_default") {{
+      if (act === "sync") {{
+        switchTab("messages");
+        startVaultSync(acct);
+      }} else if (act === "set_default") {{
         runAccountAction("set_default", acct);
       }} else if (act === "add_label") {{
         const lbl = window.prompt("Enter label to add to '" + acct + "' (e.g. personal, work, sim-2):", "");
@@ -1820,8 +2194,421 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       }}
     }});
 
+    /* ---- Messages Vault, Live Sync & FTS5 Search Workbench ---- */
+
+    function formatShortTime(isoStr) {{
+      if (!isoStr) return "";
+      try {{
+        const d = new Date(isoStr);
+        if (isNaN(d.getTime())) return String(isoStr).slice(0, 16);
+        const now = new Date();
+        if (d.toDateString() === now.toDateString()) {{
+          return d.toLocaleTimeString([], {{ hour: "numeric", minute: "2-digit" }});
+        }}
+        return d.toLocaleDateString([], {{ month: "short", day: "numeric" }}) + " " + d.toLocaleTimeString([], {{ hour: "numeric", minute: "2-digit" }});
+      }} catch (_e) {{
+        return String(isoStr).slice(0, 16);
+      }}
+    }}
+
+    function highlightText(text, query) {{
+      const safe = escHtml(text || "");
+      const q = (query || "").trim();
+      if (!q) return safe;
+      const qEsc = q.replace(/[.*+?^${{}}()|[\\]\\\\]/g, "\\\\$&");
+      try {{
+        return safe.replace(new RegExp("(" + qEsc + ")", "gi"), "<mark>$1</mark>");
+      }} catch (_e) {{
+        return safe;
+      }}
+    }}
+
+    function renderSyncJobBanner(job) {{
+      const banner = document.getElementById("sync-job-banner");
+      const mk = document.getElementById("sync-job-mokugyo");
+      const txt = document.getElementById("sync-job-text");
+      const disBtn = document.getElementById("btn-dismiss-sync-job");
+      const syncBtn = document.getElementById("btn-sync-messages");
+
+      if (!job || (job.status !== "running" && job.job_id === dismissedSyncJobId)) {{
+        banner.className = "job-banner";
+        if (syncBtn && accountsData.is_loopback_client !== false) {{
+          syncBtn.disabled = !(accountsData.accounts || []).some((a) => a.mode !== "local");
+        }}
+        return;
+      }}
+      if (job.status === "running") {{
+        banner.className = "job-banner active";
+        mk.style.display = "block";
+        disBtn.style.display = "none";
+        if (syncBtn) syncBtn.disabled = true;
+        const pct = job.total > 0 ? (" (" + job.current + "/" + job.total + ")") : "";
+        txt.textContent = (job.message || "Syncing messages…") + pct;
+        if (!syncPollTimer) {{
+          syncPollTimer = setInterval(pollSyncStatus, 1600);
+        }}
+      }} else {{
+        if (syncPollTimer) {{
+          clearInterval(syncPollTimer);
+          syncPollTimer = null;
+        }}
+        if (syncBtn && accountsData.is_loopback_client !== false) {{
+          syncBtn.disabled = !(accountsData.accounts || []).some((a) => a.mode !== "local");
+        }}
+        mk.style.display = "none";
+        disBtn.style.display = "inline-block";
+        if (job.status === "completed") {{
+          banner.className = "job-banner active ok";
+          txt.textContent = job.message || "Sync complete!";
+        }} else {{
+          banner.className = "job-banner active err";
+          txt.textContent = "Sync error: " + (job.error || job.message || "Could not sync messages.");
+        }}
+      }}
+    }}
+
+    async function pollSyncStatus() {{
+      try {{
+        const res = await fetch("/api/v1/vault/sync/status", {{ headers: authHeaders() }});
+        if (!res.ok) return;
+        const data = await res.json();
+        const prevRunning = lastSyncJobState && lastSyncJobState.status === "running";
+        lastSyncJobState = data.sync_job || null;
+        renderSyncJobBanner(lastSyncJobState);
+        if (data.vault_stats) {{
+          const mCount = Number(data.vault_stats.messages || 0);
+          const cCount = Number(data.vault_stats.conversations || 0);
+          document.getElementById("m-vault").textContent = mCount + " msgs";
+          document.getElementById("tab-badge-messages").textContent = String(mCount);
+          const watchEl = document.getElementById("m-watch");
+          if (watchEl && currentState.service_status) {{
+            watchEl.textContent = String(currentState.service_status.watch_rules_count ?? 0) + " watch rules · " + cCount + " threads";
+          }}
+        }}
+        if (prevRunning && lastSyncJobState && lastSyncJobState.status !== "running") {{
+          if (lastSyncJobState.status === "completed") {{
+            toast(lastSyncJobState.message || "Sync complete!");
+          }} else {{
+            toast("Sync failed: " + (lastSyncJobState.error || "check banner"));
+          }}
+          await loadVaultConversations(true);
+          if (activeConversation) {{
+            await loadConversationThread(activeConversation, true);
+          }}
+          await loadAccounts(true);
+        }}
+      }} catch (_err) {{
+        // ignore transient poll error
+      }}
+    }}
+
+    async function startVaultSync(accountAlias) {{
+      dismissedSyncJobId = "";
+      const acctVal = accountAlias !== undefined ? accountAlias : (document.getElementById("vault-account-filter").value || "");
+      try {{
+        const res = await fetch("/api/v1/vault/sync", {{
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({{
+            account: acctVal || null,
+            all_accounts: !acctVal && (accountsData.accounts || []).filter((a) => a.mode !== "local").length > 1,
+            max_conversations: 30,
+            max_messages_per_conversation: 60,
+            download_media: true,
+          }}),
+        }});
+        const data = await res.json();
+        if (!res.ok) {{
+          toast(data.error || ("Sync error " + res.status));
+          if (data.sync_job) {{
+            lastSyncJobState = data.sync_job;
+            renderSyncJobBanner(lastSyncJobState);
+          }}
+          return;
+        }}
+        lastSyncJobState = data.sync_job || null;
+        renderSyncJobBanner(lastSyncJobState);
+        toast("Live sync started — click 'Allow' in Chrome if prompted");
+      }} catch (err) {{
+        toast("Sync request failed: " + err.message);
+      }}
+    }}
+
+    function renderConversationList() {{
+      const listEl = document.getElementById("conv-list");
+      const countEl = document.getElementById("conv-count-label");
+      countEl.textContent = vaultConversations.length + (vaultConversations.length === 1 ? " thread" : " threads");
+
+      if (!vaultConversations.length) {{
+        const hasLive = (accountsData.accounts || []).some((a) => a.mode !== "local");
+        listEl.innerHTML = hasLive
+          ? '<div class="wb-empty"><strong>No synced conversations yet</strong>Click <strong>↻ Sync Messages Now</strong> above to pull your SMS, MMS &amp; RCS threads into your local vault.<div class="btn-row" style="justify-content:center;"><button type="button" class="primary btn-sm" id="btn-empty-sync">↻ Sync Messages Now</button></div></div>'
+          : '<div class="wb-empty"><strong>Connect an account to view messages</strong>Pair your phone via Live Google Chrome or QR Code, or import an Android SMS Backup XML archive.<div class="btn-row" style="justify-content:center;"><button type="button" class="primary btn-sm" id="btn-empty-connect">+ Connect Account</button></div></div>';
+        const emptySync = document.getElementById("btn-empty-sync");
+        if (emptySync) emptySync.addEventListener("click", () => startVaultSync());
+        const emptyConn = document.getElementById("btn-empty-connect");
+        if (emptyConn) emptyConn.addEventListener("click", () => {{ switchTab("accounts"); openAddAccountModal(); }});
+        return;
+      }}
+
+      listEl.innerHTML = vaultConversations.map((c) => {{
+        const isActive = activeConversation && activeConversation.conversation_id === c.conversation_id && activeConversation.account === c.account;
+        const name = escHtml(c.display_name || c.conversation_id);
+        const snippet = escHtml(c.snippet || "(no preview)");
+        const t = escHtml(formatShortTime(c.last_message_at));
+        const metaParts = [String(c.message_count || 0) + " msgs"];
+        if (c.is_group) metaParts.push("Group");
+        if (c.account) metaParts.push(escHtml(c.account));
+        return (
+          '<button type="button" class="conv-item' + (isActive ? " active" : "") + '" data-conv-id="' + encodeURIComponent(c.conversation_id) + '" data-conv-acct="' + encodeURIComponent(c.account || "") + '">' +
+          '  <div class="conv-top">' +
+          '    <span class="conv-name">' + (c.unread ? '<span class="unread-dot"></span> ' : "") + name + '</span>' +
+          '    <span class="conv-time">' + t + '</span>' +
+          '  </div>' +
+          '  <div class="conv-snippet">' + snippet + '</div>' +
+          '  <div class="conv-meta">' + metaParts.join(" · ") + '</div>' +
+          '</button>'
+        );
+      }}).join("");
+    }}
+
+    async function loadVaultConversations(silent) {{
+      const acct = document.getElementById("vault-account-filter").value || "";
+      const filterQ = (document.getElementById("conv-filter-input").value || "").trim();
+      const unread = document.getElementById("conv-unread-only").checked;
+      const params = new URLSearchParams();
+      if (acct) params.set("account", acct);
+      if (filterQ) params.set("search", filterQ);
+      if (unread) params.set("unread_only", "1");
+      params.set("limit", "150");
+      try {{
+        const res = await fetch("/api/v1/vault/conversations?" + params.toString(), {{ headers: authHeaders() }});
+        if (res.status === 401) {{
+          document.getElementById("lan-auth-banner").style.display = "block";
+          return;
+        }}
+        if (!res.ok) return;
+        const data = await res.json();
+        vaultConversations = data.conversations || [];
+        if (data.vault_stats) {{
+          const mCount = Number(data.vault_stats.messages || 0);
+          document.getElementById("m-vault").textContent = mCount + " msgs";
+          document.getElementById("tab-badge-messages").textContent = String(mCount);
+        }}
+        if (data.sync_job) {{
+          lastSyncJobState = data.sync_job;
+          renderSyncJobBanner(lastSyncJobState);
+        }}
+        renderConversationList();
+        if (!isSearchMode && !activeConversation && vaultConversations.length) {{
+          loadConversationThread(vaultConversations[0], true);
+        }}
+      }} catch (err) {{
+        if (!silent) toast("Could not load conversations: " + err.message);
+      }}
+    }}
+
+    async function loadConversationThread(convObj, silent) {{
+      if (!convObj || !convObj.conversation_id) return;
+      isSearchMode = false;
+      activeConversation = convObj;
+      renderConversationList();
+      document.getElementById("btn-back-to-thread").style.display = "none";
+      document.getElementById("btn-refresh-thread").style.display = "inline-block";
+      document.getElementById("thread-title").textContent = convObj.display_name || convObj.conversation_id;
+      document.getElementById("thread-subtitle").textContent = "Loading messages…";
+
+      const params = new URLSearchParams();
+      params.set("conversation", convObj.conversation_id);
+      if (convObj.account) params.set("account", convObj.account);
+      const proto = document.getElementById("vault-protocol-filter").value || "";
+      if (proto) params.set("protocol", proto);
+      if (document.getElementById("vault-media-only").checked) params.set("has_media", "1");
+      params.set("ascending", "1");
+      params.set("limit", "200");
+
+      try {{
+        const res = await fetch("/api/v1/vault/messages?" + params.toString(), {{ headers: authHeaders() }});
+        const data = await res.json();
+        if (!res.ok) {{
+          document.getElementById("thread-body").innerHTML = '<div class="wb-empty"><strong>Could not load thread</strong>' + escHtml(data.error || ("Error " + res.status)) + '</div>';
+          return;
+        }}
+        const conv = data.conversation || convObj;
+        const msgs = data.messages || [];
+        const phones = (conv.phone_numbers || []).join(", ");
+        const subParts = [msgs.length + " message" + (msgs.length === 1 ? "" : "s")];
+        if (phones) subParts.push(phones);
+        if (conv.account) subParts.push("account: " + conv.account);
+        document.getElementById("thread-title").textContent = conv.display_name || conv.conversation_id;
+        document.getElementById("thread-subtitle").textContent = subParts.join(" · ");
+
+        const bodyEl = document.getElementById("thread-body");
+        if (!msgs.length) {{
+          bodyEl.innerHTML = '<div class="wb-empty"><strong>No messages match the current filters</strong>Try clearing protocol/media filters or click <strong>↻ Sync Messages Now</strong>.</div>';
+          return;
+        }}
+        bodyEl.innerHTML = msgs.map((m) => {{
+          const dir = m.is_outgoing ? "out" : "in";
+          const sender = escHtml(m.sender_name || (m.is_outgoing ? "Me" : (conv.display_name || "Contact")));
+          const ts = escHtml(formatShortTime(m.timestamp_iso || m.timestamp));
+          const protoTag = escHtml(m.protocol || "SMS");
+          const rxHtml = (m.reactions || []).length
+            ? '<span>' + m.reactions.map((r) => escHtml(r.emoji || "")).join(" ") + '</span>'
+            : "";
+          const attsHtml = (m.attachments || []).length
+            ? '<div>' + m.attachments.map((a) => '<span class="msg-att-pill">📎 ' + escHtml(a.file_name || a.name || a.content_type || "attachment") + '</span>').join(" ") + '</div>'
+            : "";
+          const flags = [];
+          if ((m.edit_history || []).length) flags.push("Edited");
+          if (m.deleted_remotely_at) flags.push("Preserved after remote delete");
+          return (
+            '<div class="msg-bubble-row ' + dir + '">' +
+            '  <div class="msg-bubble">' + escHtml(m.text || (attsHtml ? "" : "(media message)")) + attsHtml + '</div>' +
+            '  <div class="msg-bubble-meta">' +
+            '    <span>' + sender + '</span>' +
+            '    <span>· ' + ts + '</span>' +
+            '    <span class="badge muted" style="font-size:0.65rem;padding:1px 6px;">' + protoTag + '</span>' +
+                 rxHtml +
+                 (flags.length ? '<span class="badge gold" style="font-size:0.65rem;padding:1px 6px;">' + escHtml(flags.join(" · ")) + '</span>' : "") +
+            '  </div>' +
+            '</div>'
+          );
+        }}).join("");
+        bodyEl.scrollTop = bodyEl.scrollHeight;
+      }} catch (err) {{
+        if (!silent) toast("Failed to load thread: " + err.message);
+      }}
+    }}
+
+    async function runVaultSearch() {{
+      const q = (document.getElementById("vault-search-input").value || "").trim();
+      const acct = document.getElementById("vault-account-filter").value || "";
+      const proto = document.getElementById("vault-protocol-filter").value || "";
+      const mediaOnly = document.getElementById("vault-media-only").checked;
+      const clearBtn = document.getElementById("btn-vault-clear");
+      clearBtn.style.display = (q || proto || mediaOnly) ? "inline-block" : "none";
+
+      if (!q && !proto && !mediaOnly) {{
+        isSearchMode = false;
+        if (activeConversation) loadConversationThread(activeConversation, true);
+        return;
+      }}
+
+      isSearchMode = true;
+      document.getElementById("btn-back-to-thread").style.display = activeConversation ? "inline-block" : "none";
+      document.getElementById("btn-refresh-thread").style.display = "none";
+      document.getElementById("thread-title").textContent = q ? ('Search Results for "' + q + '"') : "Filtered Vault Messages";
+      document.getElementById("thread-subtitle").textContent = "Searching local SQLite FTS5 vault…";
+
+      const params = new URLSearchParams();
+      if (q) params.set("q", q);
+      if (acct) params.set("account", acct);
+      if (proto) params.set("protocol", proto);
+      if (mediaOnly) params.set("has_media", "1");
+      params.set("limit", "80");
+
+      try {{
+        const res = await fetch("/api/v1/vault/search?" + params.toString(), {{ headers: authHeaders() }});
+        const data = await res.json();
+        if (!res.ok) {{
+          document.getElementById("thread-body").innerHTML = '<div class="wb-empty"><strong>Search error</strong>' + escHtml(data.error || ("Error " + res.status)) + '</div>';
+          return;
+        }}
+        const hits = data.results || [];
+        document.getElementById("thread-subtitle").textContent = hits.length + " matching message" + (hits.length === 1 ? "" : "s") + " (click any match to open thread)";
+        const bodyEl = document.getElementById("thread-body");
+        if (!hits.length) {{
+          bodyEl.innerHTML = '<div class="wb-empty"><strong>No matching messages found</strong>Try broader keywords or click <strong>↻ Sync Messages Now</strong> to pull more threads into your local vault.</div>';
+          return;
+        }}
+        bodyEl.innerHTML = hits.map((m) => {{
+          const convName = escHtml(m.conversation_name || m.conversation_id);
+          const sender = escHtml(m.sender_name || (m.is_outgoing ? "Me" : "Contact"));
+          const ts = escHtml(formatShortTime(m.timestamp_iso || m.timestamp));
+          const bodyHtml = highlightText(m.text || "(attachment)", q);
+          return (
+            '<button type="button" class="search-hit" data-hit-conv="' + encodeURIComponent(m.conversation_id) + '" data-hit-acct="' + encodeURIComponent(m.account || "") + '" data-hit-name="' + encodeURIComponent(m.conversation_name || m.conversation_id) + '">' +
+            '  <div class="search-hit-head">' +
+            '    <span>' + convName + ' · ' + sender + '</span>' +
+            '    <span>' + ts + ' · ' + escHtml(m.protocol || "SMS") + '</span>' +
+            '  </div>' +
+            '  <div class="search-hit-body">' + bodyHtml + '</div>' +
+            '</button>'
+          );
+        }}).join("");
+      }} catch (err) {{
+        toast("Search failed: " + err.message);
+      }}
+    }}
+
+    document.getElementById("btn-sync-messages").addEventListener("click", () => startVaultSync());
+    document.getElementById("btn-reload-vault").addEventListener("click", () => {{
+      loadVaultConversations(false);
+      if (activeConversation && !isSearchMode) loadConversationThread(activeConversation, false);
+    }});
+    document.getElementById("btn-dismiss-sync-job").addEventListener("click", () => {{
+      if (lastSyncJobState && lastSyncJobState.job_id) dismissedSyncJobId = lastSyncJobState.job_id;
+      document.getElementById("sync-job-banner").className = "job-banner";
+    }});
+    document.getElementById("vault-search-form").addEventListener("submit", (ev) => {{
+      ev.preventDefault();
+      runVaultSearch();
+    }});
+    document.getElementById("btn-vault-clear").addEventListener("click", () => {{
+      document.getElementById("vault-search-input").value = "";
+      document.getElementById("vault-protocol-filter").value = "";
+      document.getElementById("vault-media-only").checked = false;
+      document.getElementById("btn-vault-clear").style.display = "none";
+      isSearchMode = false;
+      if (activeConversation) loadConversationThread(activeConversation, true);
+    }});
+    document.getElementById("vault-account-filter").addEventListener("change", () => {{
+      activeConversation = null;
+      loadVaultConversations(true);
+      if (isSearchMode) runVaultSearch();
+    }});
+    document.getElementById("vault-protocol-filter").addEventListener("change", () => {{
+      if (isSearchMode || document.getElementById("vault-search-input").value.trim()) runVaultSearch();
+      else if (activeConversation) loadConversationThread(activeConversation, true);
+    }});
+    document.getElementById("vault-media-only").addEventListener("change", () => {{
+      if (isSearchMode || document.getElementById("vault-search-input").value.trim()) runVaultSearch();
+      else if (activeConversation) loadConversationThread(activeConversation, true);
+    }});
+    let convFilterTimer = null;
+    document.getElementById("conv-filter-input").addEventListener("input", () => {{
+      clearTimeout(convFilterTimer);
+      convFilterTimer = setTimeout(() => loadVaultConversations(true), 220);
+    }});
+    document.getElementById("conv-unread-only").addEventListener("change", () => loadVaultConversations(true));
+    document.getElementById("conv-list").addEventListener("click", (ev) => {{
+      const btn = ev.target.closest("button.conv-item");
+      if (!btn) return;
+      const cid = decodeURIComponent(btn.dataset.convId || "");
+      const acct = decodeURIComponent(btn.dataset.convAcct || "");
+      const found = vaultConversations.find((c) => c.conversation_id === cid && (!acct || c.account === acct));
+      if (found) loadConversationThread(found, false);
+    }});
+    document.getElementById("thread-body").addEventListener("click", (ev) => {{
+      const hit = ev.target.closest("button.search-hit");
+      if (!hit) return;
+      const cid = decodeURIComponent(hit.dataset.hitConv || "");
+      const acct = decodeURIComponent(hit.dataset.hitAcct || "");
+      const cname = decodeURIComponent(hit.dataset.hitName || cid);
+      loadConversationThread({{ conversation_id: cid, account: acct, display_name: cname }}, false);
+    }});
+    document.getElementById("btn-back-to-thread").addEventListener("click", () => {{
+      if (activeConversation) loadConversationThread(activeConversation, false);
+    }});
+    document.getElementById("btn-refresh-thread").addEventListener("click", () => {{
+      if (activeConversation) loadConversationThread(activeConversation, false);
+    }});
+
     render(currentState);
-    loadAccounts(true);
+    loadAccounts(true).then(() => {{
+      loadVaultConversations(true);
+    }});
   </script>
   {app_install_widget}
 </body>
@@ -1836,14 +2623,19 @@ class HostingManager:
         self,
         *,
         state_dir: Path | str | None = None,
+        vault_dir: Path | str | None = None,
         status_provider: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self._explicit_state_dir = Path(state_dir).expanduser() if state_dir is not None else None
+        self._explicit_vault_dir = Path(vault_dir).expanduser() if vault_dir is not None else None
         self._status_provider = status_provider or (lambda: _default_service_metadata(self.state_dir))
         self._lock = threading.RLock()
         self._connect_jobs_lock = threading.Lock()
         self._connect_jobs: dict[str, dict[str, Any]] = {}
         self._last_job_id: str | None = None
+        self._sync_jobs_lock = threading.Lock()
+        self._sync_jobs: dict[str, dict[str, Any]] = {}
+        self._last_sync_job_id: str | None = None
         self._server: _SanctuaryHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._bound_host: str | None = None
@@ -2029,6 +2821,287 @@ class HostingManager:
     def _account_store(self) -> AccountStore:
         return AccountStore(state_dir=self.state_dir)
 
+    def _policy(self) -> Any:
+        from .policy import PrivacyPolicy
+
+        return PrivacyPolicy(path=self.state_dir / "privacy_policy.json")
+
+    def _vault(self) -> Any:
+        from .vault import MessagesVault
+
+        return MessagesVault(vault_dir=self._explicit_vault_dir, policy=self._policy())
+
+    def _client(self) -> Any:
+        from .client import GoogleMessagesClient
+
+        pol = self._policy()
+        from .vault import MessagesVault
+
+        vlt = MessagesVault(vault_dir=self._explicit_vault_dir, policy=pol)
+        return GoogleMessagesClient(store=self._account_store(), policy=pol, vault=vlt)
+
+    def _get_sync_job(self) -> dict[str, Any] | None:
+        with self._sync_jobs_lock:
+            for job in self._sync_jobs.values():
+                if job.get("status") == "running":
+                    return _safe_sync_job_snapshot(job)
+            if self._last_sync_job_id and self._last_sync_job_id in self._sync_jobs:
+                return _safe_sync_job_snapshot(self._sync_jobs[self._last_sync_job_id])
+            return None
+
+    def _get_running_sync_job(self) -> dict[str, Any] | None:
+        with self._sync_jobs_lock:
+            for job in self._sync_jobs.values():
+                if job.get("status") == "running":
+                    return _safe_sync_job_snapshot(job)
+            return None
+
+    def list_vault_conversations(self, qs: Mapping[str, list[str]]) -> tuple[int, dict[str, Any]]:
+        account = (qs.get("account", [""])[0] or "").strip() or None
+        search = (qs.get("search", [""])[0] or "").strip() or None
+        unread_only = (qs.get("unread_only", ["0"])[0] or "0").lower() in ("1", "true", "yes")
+        groups_only = (qs.get("groups_only", ["0"])[0] or "0").lower() in ("1", "true", "yes")
+        include_archived = (qs.get("include_archived", ["0"])[0] or "0").lower() in ("1", "true", "yes")
+        try:
+            limit = max(1, min(300, int(qs.get("limit", ["100"])[0] or "100")))
+        except ValueError:
+            limit = 100
+        vlt = self._vault()
+        convs = vlt.list_conversations(
+            account=account,
+            search=search,
+            unread_only=unread_only,
+            groups_only=groups_only,
+            include_archived=include_archived,
+            limit=limit,
+        )
+        return (
+            int(HTTPStatus.OK),
+            {
+                "status": "ok",
+                "count": len(convs),
+                "conversations": convs,
+                "vault_stats": vlt.stats(),
+                "sync_job": self._get_sync_job(),
+            },
+        )
+
+    def get_vault_messages(self, qs: Mapping[str, list[str]]) -> tuple[int, dict[str, Any]]:
+        conversation = (qs.get("conversation", [""])[0] or "").strip()
+        if not conversation:
+            return int(HTTPStatus.BAD_REQUEST), {"error": "Provide query parameter 'conversation'."}
+        account = (qs.get("account", [""])[0] or "").strip() or None
+        protocol = (qs.get("protocol", [""])[0] or "").strip() or None
+        search = (qs.get("search", [""])[0] or "").strip() or None
+        has_media = (qs.get("has_media", ["0"])[0] or "0").lower() in ("1", "true", "yes")
+        ascending = (qs.get("ascending", ["1"])[0] or "1").lower() in ("1", "true", "yes")
+        try:
+            limit = max(1, min(500, int(qs.get("limit", ["150"])[0] or "150")))
+        except ValueError:
+            limit = 150
+        vlt = self._vault()
+        try:
+            res = vlt.get_messages(
+                conversation,
+                account=account,
+                protocol=protocol,
+                has_media=has_media,
+                search=search,
+                ascending=ascending,
+                limit=limit,
+            )
+            return int(HTTPStatus.OK), {"status": "ok", **res}
+        except PermissionError as exc:
+            return int(HTTPStatus.FORBIDDEN), {"error": str(exc)}
+        except LookupError as exc:
+            return int(HTTPStatus.NOT_FOUND), {"error": str(exc)}
+
+    def search_vault_messages(self, qs: Mapping[str, list[str]]) -> tuple[int, dict[str, Any]]:
+        q = (qs.get("q", [""])[0] or qs.get("query", [""])[0] or "").strip()
+        account = (qs.get("account", [""])[0] or "").strip() or None
+        conversation = (qs.get("conversation", [""])[0] or "").strip() or None
+        sender = (qs.get("sender", [""])[0] or "").strip() or None
+        protocol = (qs.get("protocol", [""])[0] or "").strip() or None
+        since = (qs.get("since", [""])[0] or "").strip() or None
+        until = (qs.get("until", [""])[0] or "").strip() or None
+        regex = (qs.get("regex", [""])[0] or "").strip() or None
+        has_media = (qs.get("has_media", ["0"])[0] or "0").lower() in ("1", "true", "yes")
+        try:
+            limit = max(1, min(200, int(qs.get("limit", ["60"])[0] or "60")))
+        except ValueError:
+            limit = 60
+        vlt = self._vault()
+        try:
+            hits = vlt.search_messages(
+                q,
+                account=account,
+                conversation=conversation,
+                sender=sender,
+                protocol=protocol,
+                since=since,
+                until=until,
+                has_media=has_media,
+                regex=regex,
+                limit=limit,
+            )
+            return (
+                int(HTTPStatus.OK),
+                {
+                    "status": "ok",
+                    "query": q,
+                    "count": len(hits),
+                    "results": hits,
+                },
+            )
+        except PermissionError as exc:
+            return int(HTTPStatus.FORBIDDEN), {"error": str(exc)}
+        except re.error as exc:
+            return int(HTTPStatus.BAD_REQUEST), {"error": f"Invalid regex: {exc}"}
+
+    def start_vault_sync(self, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """Start a background live sync into the local SHA-256 SQLite FTS5 vault."""
+        running = self._get_running_sync_job()
+        if running is not None:
+            return (
+                int(HTTPStatus.CONFLICT),
+                {
+                    "error": f"A sync job ({running['job_id']}) is already running.",
+                    "sync_job": running,
+                },
+            )
+
+        store = self._account_store()
+        raw_account = str(payload.get("account") or "").strip() or None
+        all_accounts = bool(payload.get("all_accounts", False))
+        try:
+            max_conversations = max(1, min(100, int(payload.get("max_conversations") or 25)))
+        except (TypeError, ValueError):
+            max_conversations = 25
+        try:
+            max_messages = max(1, min(250, int(payload.get("max_messages_per_conversation") or 60)))
+        except (TypeError, ValueError):
+            max_messages = 60
+        download_media = bool(payload.get("download_media", True))
+
+        target_label = "all accounts"
+        if not all_accounts:
+            try:
+                prof = store.get_account(raw_account)
+            except LookupError as exc:
+                return int(HTTPStatus.NOT_FOUND), {"error": str(exc)}
+            if prof.mode == "local":
+                return (
+                    int(HTTPStatus.BAD_REQUEST),
+                    {
+                        "error": (
+                            f"Account '{prof.alias}' is a local archive-only account. "
+                            "Import an SMS Backup & Restore XML / Takeout file, or pair a live Google Messages account."
+                        )
+                    },
+                )
+            raw_account = prof.alias
+            target_label = prof.alias
+
+        job_id = f"sync_{secrets.token_hex(6)}"
+        job_rec: dict[str, Any] = {
+            "job_id": job_id,
+            "account": raw_account or "",
+            "all_accounts": all_accounts,
+            "status": "running",
+            "stage": "connecting",
+            "current": 0,
+            "total": 0,
+            "conversation": "",
+            "synced_conversations": 0,
+            "messages_fetched": 0,
+            "messages_added": 0,
+            "message": f"Starting live sync for {target_label} (click 'Allow' in Chrome if prompted)…",
+            "error": "",
+            "started_at": _now_iso(),
+            "finished_at": "",
+        }
+        with self._sync_jobs_lock:
+            self._sync_jobs[job_id] = job_rec
+            self._last_sync_job_id = job_id
+            while len(self._sync_jobs) > 12:
+                oldest = next(iter(self._sync_jobs))
+                if self._sync_jobs[oldest].get("status") == "running":
+                    break
+                self._sync_jobs.pop(oldest, None)
+            initial_snap = _safe_sync_job_snapshot(job_rec)
+
+        def _on_progress(info: dict[str, Any]) -> None:
+            with self._sync_jobs_lock:
+                job = self._sync_jobs.get(job_id)
+                if job is None:
+                    return
+                if info.get("stage"):
+                    job["stage"] = str(info["stage"])
+                if info.get("current") is not None:
+                    job["current"] = int(info["current"])
+                if info.get("total") is not None:
+                    job["total"] = int(info["total"])
+                if info.get("conversation"):
+                    job["conversation"] = str(info["conversation"])
+                if info.get("messages_added") is not None:
+                    job["messages_added"] = int(info["messages_added"])
+                if info.get("message"):
+                    job["message"] = str(info["message"])
+
+        def _worker() -> None:
+            try:
+                cli_obj = self._client()
+                res = cli_obj.sync_all_conversations(
+                    account=raw_account,
+                    all_accounts=all_accounts,
+                    max_conversations=max_conversations,
+                    max_messages_per_conversation=max_messages,
+                    download_media=download_media,
+                    progress_cb=_on_progress,
+                )
+                s_convs = int(res.get("synced_conversations") or 0)
+                m_fetched = int(res.get("messages_fetched") or 0)
+                m_added = int(res.get("messages_added") or 0)
+                with self._sync_jobs_lock:
+                    job = self._sync_jobs.get(job_id)
+                    if job is not None:
+                        job["status"] = "completed"
+                        job["stage"] = "completed"
+                        job["synced_conversations"] = s_convs
+                        job["messages_fetched"] = m_fetched
+                        job["messages_added"] = m_added
+                        job["message"] = (
+                            f"Sync complete! Synced {s_convs} conversation(s) "
+                            f"({m_fetched} messages checked, {m_added} new saved to vault)."
+                        )
+                        job["error"] = ""
+                        job["finished_at"] = _now_iso()
+            except Exception as exc:
+                err_txt = _sanitize_error_text(exc)
+                with self._sync_jobs_lock:
+                    job = self._sync_jobs.get(job_id)
+                    if job is not None:
+                        job["status"] = "error"
+                        job["stage"] = "error"
+                        job["error"] = err_txt
+                        job["message"] = err_txt
+                        job["finished_at"] = _now_iso()
+
+        threading.Thread(
+            target=_worker,
+            daemon=True,
+            name=f"roshi-gmessages-sync-{raw_account or 'all'}",
+        ).start()
+
+        return (
+            int(HTTPStatus.OK),
+            {
+                "status": "started",
+                "job_id": job_id,
+                "sync_job": initial_snap,
+            },
+        )
+
     def _get_active_job(self) -> dict[str, Any] | None:
         with self._connect_jobs_lock:
             for job in self._connect_jobs.values():
@@ -2184,6 +3257,9 @@ class HostingManager:
             "browser": chosen_bid,
             "browser_name": chosen_bname,
             "auth_source": "",
+            "stage": "connecting_browser",
+            "already_paired_in_browser": False,
+            "conversation_count": 0,
             "inspect_url": "",
             "instructions": [],
             "status": "running",
@@ -2199,6 +3275,14 @@ class HostingManager:
             self._trim_jobs_locked()
             initial_snap = _safe_job_snapshot(job_record)
 
+        def _on_connect_progress(stage: str, msg: str) -> None:
+            with self._connect_jobs_lock:
+                job = self._connect_jobs.get(job_id)
+                if job is not None and job.get("status") == "running":
+                    job["stage"] = str(stage)
+                    if msg:
+                        job["message"] = str(msg)
+
         def _worker() -> None:
             try:
                 res = browser_login_google_messages(
@@ -2212,12 +3296,14 @@ class HostingManager:
                     make_default=make_default,
                     browser=chosen_bid,
                     use_live_browser=use_live_browser,
+                    progress_cb=_on_connect_progress,
                 )
                 if isinstance(res, Mapping) and res.get("status") == "needs_remote_debugging_toggle":
                     with self._connect_jobs_lock:
                         job = self._connect_jobs.get(job_id)
                         if job is not None:
                             job["status"] = "needs_remote_debugging_toggle"
+                            job["stage"] = "needs_remote_debugging_toggle"
                             job["browser"] = str(res.get("browser") or chosen_bid)
                             job["browser_name"] = str(res.get("browser_name") or chosen_bname)
                             job["inspect_url"] = str(res.get("inspect_url") or "")
@@ -2237,13 +3323,27 @@ class HostingManager:
                         pass
                 final_alias = (safe_acct or {}).get("alias") or slug
                 auth_src = str(res.get("auth_source") or "") if isinstance(res, Mapping) else ""
+                final_method = str((safe_acct or {}).get("pairing_method") or pairing_method)
+                done_msg = (
+                    str(res.get("message") or "").strip()
+                    if isinstance(res, Mapping)
+                    else ""
+                ) or f"Device pairing complete! Account '{final_alias}' is paired and ready."
                 with self._connect_jobs_lock:
                     job = self._connect_jobs.get(job_id)
                     if job is not None:
                         job["alias"] = final_alias
+                        job["pairing_method"] = final_method
                         job["auth_source"] = auth_src
+                        job["stage"] = "connected"
+                        job["already_paired_in_browser"] = bool(
+                            res.get("already_paired_in_browser", False) if isinstance(res, Mapping) else False
+                        )
+                        job["conversation_count"] = int(
+                            res.get("conversation_count") or 0 if isinstance(res, Mapping) else 0
+                        )
                         job["status"] = "connected"
-                        job["message"] = f"Account '{final_alias}' paired and ready."
+                        job["message"] = done_msg
                         job["error"] = ""
                         job["account"] = safe_acct
                         job["finished_at"] = _now_iso()
@@ -2253,6 +3353,7 @@ class HostingManager:
                     job = self._connect_jobs.get(job_id)
                     if job is not None:
                         job["status"] = "error"
+                        job["stage"] = "error"
                         job["error"] = err_txt
                         job["message"] = err_txt
                         job["finished_at"] = _now_iso()
@@ -2331,6 +3432,15 @@ class HostingManager:
 
         def _worker() -> None:
             try:
+                is_live_acct = (
+                    isinstance(profile.extra, dict)
+                    and str(profile.extra.get("auth_source") or "") == "live_browser_cdp"
+                )
+                saved_b = (
+                    str(profile.extra.get("browser") or "").strip() or None
+                    if isinstance(profile.extra, dict)
+                    else None
+                )
                 res = browser_login_google_messages(
                     store,
                     alias=profile.alias,
@@ -2339,16 +3449,18 @@ class HostingManager:
                     phone_label=profile.phone_label,
                     labels=list(profile.labels),
                     authuser=profile.authuser,
-                    headless=True,
+                    headless=not is_live_acct,
                     timeout_seconds=45,
                     make_default=profile.is_default,
+                    browser=saved_b,
+                    use_live_browser=True if is_live_acct else False,
                 )
                 safe_acct = _sanitize_account_dict(res.get("account") if isinstance(res, Mapping) else None)
                 with self._connect_jobs_lock:
                     job = self._connect_jobs.get(job_id)
                     if job is not None:
                         job["status"] = "verified"
-                        job["message"] = f"Session verified for '{profile.alias}'."
+                        job["message"] = str(res.get("message") or f"Session verified for '{profile.alias}'.")
                         job["error"] = ""
                         job["account"] = safe_acct
                         job["finished_at"] = _now_iso()
@@ -2577,6 +3689,43 @@ class HostingManager:
                     )
                     return
 
+                if path == "/api/v1/vault/conversations":
+                    if not self._enforce_access(require_auth_if_intranet=True):
+                        return
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    code, payload = manager.list_vault_conversations(qs)
+                    self._send_json(payload, status=code)
+                    return
+
+                if path == "/api/v1/vault/messages":
+                    if not self._enforce_access(require_auth_if_intranet=True):
+                        return
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    code, payload = manager.get_vault_messages(qs)
+                    self._send_json(payload, status=code)
+                    return
+
+                if path == "/api/v1/vault/search":
+                    if not self._enforce_access(require_auth_if_intranet=True):
+                        return
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    code, payload = manager.search_vault_messages(qs)
+                    self._send_json(payload, status=code)
+                    return
+
+                if path == "/api/v1/vault/sync/status":
+                    if not self._enforce_access(require_auth_if_intranet=True):
+                        return
+                    vlt = manager._vault()
+                    self._send_json(
+                        {
+                            "status": "ok",
+                            "sync_job": manager._get_sync_job(),
+                            "vault_stats": vlt.stats(),
+                        }
+                    )
+                    return
+
                 if path == "/manifest.webmanifest":
                     if not self._enforce_access(require_auth_if_intranet=False):
                         return
@@ -2714,6 +3863,20 @@ class HostingManager:
                         )
                         self._send_json(res)
                         return
+
+                if path == "/api/v1/vault/sync":
+                    if not self._client_is_loopback():
+                        self._send_json(
+                            {"error": "Live vault sync is strictly restricted to local loopback requests."},
+                            status=HTTPStatus.FORBIDDEN,
+                        )
+                        return
+                    body = self._read_json_body()
+                    if body is None:
+                        return
+                    status_code, res = manager.start_vault_sync(body)
+                    self._send_json(res, status=status_code)
+                    return
 
                 if path in ("/api/v1/auth/browser", "/api/v1/auth/open-remote-debugging"):
                     if not self._client_is_loopback():

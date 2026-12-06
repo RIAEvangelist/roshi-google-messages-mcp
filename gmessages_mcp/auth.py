@@ -31,7 +31,7 @@ import time
 import webbrowser
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from .crypto import active_crypto_backend, read_encrypted_file, write_encrypted_file
 from .policy import DEFAULT_STATE_DIR
@@ -1239,11 +1239,25 @@ def _poll_google_messages_session(
     *,
     headless: bool,
     timeout_seconds: int,
-) -> tuple[bool, list[dict[str, Any]], str]:
-    """Wait until `messages.google.com/web/conversations` renders live threads, then capture cookies & email."""
+    progress_cb: Callable[[str, str], None] | None = None,
+) -> dict[str, Any]:
+    """Wait until `messages.google.com/web/conversations` renders live threads, then capture cookies, email, & pairing telemetry."""
     captured_cookies: list[dict[str, Any]] = []
     detected_email = ""
     paired = False
+    saw_qr_screen = False
+    saw_auth_screen = False
+    conversation_count = 0
+    last_stage = ""
+
+    def _emit(stage: str, msg: str) -> None:
+        nonlocal last_stage
+        if progress_cb is not None and stage != last_stage:
+            last_stage = stage
+            try:
+                progress_cb(stage, msg)
+            except Exception:
+                pass
 
     deadline = time.time() + max(15, int(timeout_seconds))
     while time.time() < deadline:
@@ -1258,6 +1272,33 @@ def _poll_google_messages_session(
         except Exception:
             pass
 
+        if "accounts.google.com" in cur_url:
+            saw_auth_screen = True
+            _emit("awaiting_google_signin", "Sign in to your Google Account in the browser tab…")
+        elif "/authentication" in cur_url:
+            saw_auth_screen = True
+            try:
+                has_qr = bool(
+                    page.evaluate(
+                        """() => Boolean(
+                            document.querySelector('mw-qr-code, [data-e2e-qr-code], img[alt*="QR"], canvas')
+                        )"""
+                    )
+                )
+            except Exception:
+                has_qr = False
+            if has_qr:
+                saw_qr_screen = True
+                _emit(
+                    "awaiting_qr",
+                    "QR code is visible in your browser — on your phone open Google Messages → Device pairing → QR code scanner.",
+                )
+            else:
+                _emit(
+                    "awaiting_pairing",
+                    "Complete pairing in your browser tab (tap the matching emoji on your Android phone, or click 'Pair with QR code').",
+                )
+
         in_conversations = (
             "messages.google.com/web/conversations" in cur_url
             and "/authentication" not in cur_url
@@ -1266,17 +1307,28 @@ def _poll_google_messages_session(
         has_conv_dom = False
         if in_conversations:
             try:
-                has_conv_dom = bool(
-                    page.evaluate(
-                        """() => Boolean(
-                            document.querySelector('mws-conversation-list-item, mw-conversation-list-item, [data-e2e-conversation], mws-conversations-list, a[href*="/web/conversations/"]')
-                        )"""
-                    )
+                dom_info = page.evaluate(
+                    """() => {
+                        const convs = document.querySelectorAll(
+                            'mws-conversation-list-item, mw-conversation-list-item, [data-e2e-conversation], a[href*="/web/conversations/"]'
+                        );
+                        const list = document.querySelector('mws-conversations-list, mw-conversations-list');
+                        return {
+                            hasDom: Boolean(convs.length > 0 || list),
+                            count: convs.length,
+                        };
+                    }"""
                 )
+                if isinstance(dom_info, dict):
+                    has_conv_dom = bool(dom_info.get("hasDom"))
+                    conversation_count = int(dom_info.get("count") or 0)
+                else:
+                    has_conv_dom = bool(dom_info)
             except Exception:
                 has_conv_dom = False
 
         if in_conversations and has_conv_dom:
+            _emit("capturing_session", "Conversations detected! Capturing encrypted session…")
             try:
                 page.wait_for_timeout(800)
             except Exception:
@@ -1311,7 +1363,15 @@ def _poll_google_messages_session(
         if headless and (deadline - time.time()) > 15:
             deadline = time.time() + 12
 
-    return paired, captured_cookies, detected_email
+    return {
+        "paired": paired,
+        "cookies": captured_cookies,
+        "detected_email": detected_email,
+        "saw_qr_screen": saw_qr_screen,
+        "saw_auth_screen": saw_auth_screen,
+        "already_paired_in_browser": bool(paired and not saw_auth_screen and not saw_qr_screen),
+        "conversation_count": conversation_count,
+    }
 
 
 def browser_login_google_messages(
@@ -1328,6 +1388,7 @@ def browser_login_google_messages(
     make_default: bool = False,
     browser: str | None = None,
     use_live_browser: bool | None = None,
+    progress_cb: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     """Connect to `messages.google.com/web` (Google Account emoji pairing, QR code, or Google Fi Sync).
 
@@ -1348,6 +1409,13 @@ def browser_login_google_messages(
         raise RuntimeError(
             "Playwright is not installed. Run `setup.ps1` or `pip install playwright`."
         ) from exc
+
+    def _emit(stage: str, msg: str) -> None:
+        if progress_cb is not None:
+            try:
+                progress_cb(stage, msg)
+            except Exception:
+                pass
 
     existing_profile: AccountProfile | None = None
     if alias:
@@ -1379,14 +1447,22 @@ def browser_login_google_messages(
     )
     profile_dir.mkdir(parents=True, exist_ok=True)
 
-    target_url = (
-        f"{MESSAGES_WEB_CONVERSATIONS_URL}?authuser={int(authuser)}"
-        if authuser
-        else MESSAGES_WEB_CONVERSATIONS_URL
-    )
-    captured_cookies: list[dict[str, Any]] = []
-    detected_email = ""
-    paired = False
+    # If user explicitly requested QR pairing in an isolated profile, navigate directly to /web/authentication
+    if pairing_method == "qr" and use_live_browser is False:
+        base_url = MESSAGES_WEB_AUTH_URL
+    else:
+        base_url = MESSAGES_WEB_CONVERSATIONS_URL
+    target_url = f"{base_url}?authuser={int(authuser)}" if authuser else base_url
+
+    poll_result: dict[str, Any] = {
+        "paired": False,
+        "cookies": [],
+        "detected_email": "",
+        "saw_qr_screen": False,
+        "saw_auth_screen": False,
+        "already_paired_in_browser": False,
+        "conversation_count": 0,
+    }
     auth_source = "isolated_profile"
 
     live_cdp = None
@@ -1423,6 +1499,10 @@ def browser_login_google_messages(
     with _account_wizard_lock(acct_dir):
         with sync_playwright() as p:
             if live_cdp is not None:
+                _emit(
+                    "connecting_browser",
+                    f"Connecting to your open {chosen_browser['name']} window (click 'Allow' if prompted)…",
+                )
                 cdp_browser = p.chromium.connect_over_cdp(
                     str(live_cdp["ws_url"]),
                     timeout=60_000,
@@ -1452,12 +1532,14 @@ def browser_login_google_messages(
                         pass
                     cur_pg_url = str(getattr(page, "url", "") or "")
                     if opened_temp_tab or not cur_pg_url.lower().startswith("https://messages.google.com/web"):
+                        _emit("navigating", "Opening messages.google.com/web in your live browser…")
                         page.goto(target_url, wait_until="domcontentloaded", timeout=40_000)
-                    paired, captured_cookies, detected_email = _poll_google_messages_session(
+                    poll_result = _poll_google_messages_session(
                         context,
                         page,
                         headless=False,
                         timeout_seconds=timeout_seconds,
+                        progress_cb=progress_cb,
                     )
                     auth_source = "live_browser_cdp"
                 finally:
@@ -1479,6 +1561,7 @@ def browser_login_google_messages(
                     except Exception:
                         pass
             else:
+                _emit("connecting_browser", f"Launching dedicated {chosen_browser['name']} profile…")
                 launch_kwargs: dict[str, Any] = {
                     "user_data_dir": str(profile_dir),
                     "headless": bool(headless),
@@ -1504,15 +1587,24 @@ def browser_login_google_messages(
                         except Exception:
                             pass
                     page = context.pages[0] if context.pages else context.new_page()
+                    _emit("navigating", "Opening messages.google.com/web…")
                     page.goto(target_url, wait_until="domcontentloaded", timeout=40_000)
-                    paired, captured_cookies, detected_email = _poll_google_messages_session(
+                    poll_result = _poll_google_messages_session(
                         context,
                         page,
                         headless=bool(headless),
                         timeout_seconds=timeout_seconds,
+                        progress_cb=progress_cb,
                     )
                 finally:
                     context.close()
+
+    paired = bool(poll_result.get("paired"))
+    captured_cookies = list(poll_result.get("cookies") or [])
+    detected_email = str(poll_result.get("detected_email") or "")
+    already_paired = bool(poll_result.get("already_paired_in_browser"))
+    saw_qr = bool(poll_result.get("saw_qr_screen"))
+    conv_count = int(poll_result.get("conversation_count") or 0)
 
     if not paired:
         mode_note = "headless session check" if headless else "interactive pairing"
@@ -1521,6 +1613,16 @@ def browser_login_google_messages(
             f"Open {CANONICAL_DASHBOARD_URL} or call `connect_account(alias={slug!r}, mode={mode!r}, headless=False)` "
             "and complete either Google Account emoji pairing or QR code pairing in your browser."
         )
+
+    # Determine accurate pairing method based on what actually occurred in the browser
+    if mode == "fi":
+        effective_pairing_method = "fi"
+    elif saw_qr:
+        effective_pairing_method = "qr"
+    elif detected_email or (auth_source == "live_browser_cdp" and already_paired):
+        effective_pairing_method = "google_account"
+    else:
+        effective_pairing_method = pairing_method
 
     final_alias = existing_profile.alias if existing_profile else slugify_account(alias or detected_email or slug)
     final_email = detected_email or (existing_profile.email if existing_profile else "")
@@ -1534,7 +1636,7 @@ def browser_login_google_messages(
     profile = AccountProfile(
         alias=final_alias,
         mode=mode,
-        pairing_method="fi" if mode == "fi" else pairing_method,
+        pairing_method=effective_pairing_method,
         email=final_email,
         phone_label=phone_label.strip() or (existing_profile.phone_label if existing_profile else ""),
         labels=_normalize_labels(labels) if labels else (list(existing_profile.labels) if existing_profile else []),
@@ -1552,15 +1654,35 @@ def browser_login_google_messages(
     if captured_cookies:
         store.save_cookies(profile, captured_cookies)
 
+    email_label = f" ({final_email})" if final_email else ""
+    conv_label = f" — {conv_count} conversation(s) detected" if conv_count > 0 else ""
+    if already_paired and auth_source == "live_browser_cdp":
+        summary_msg = (
+            f"Device pairing complete! Reused your active Google Messages session in {chosen_browser['name']}"
+            f"{email_label}{conv_label} — no QR code scan was needed."
+        )
+    elif saw_qr:
+        summary_msg = (
+            f"Device pairing complete! QR code paired for '{final_alias}'{email_label}{conv_label}."
+        )
+    else:
+        summary_msg = (
+            f"Device pairing complete! Connected '{final_alias}'{email_label} via {chosen_browser['name']}{conv_label}."
+        )
+
     return {
         "status": "refreshed" if headless else "connected",
         "mode": mode,
         "pairing_method": profile.pairing_method,
+        "already_paired_in_browser": already_paired,
+        "saw_qr_screen": saw_qr,
+        "conversation_count": conv_count,
         "headless": bool(headless),
         "auth_source": auth_source,
         "browser": chosen_browser["id"],
         "browser_name": chosen_browser["name"],
         "browser_channel": channel or chosen_browser["id"] or "playwright-chromium",
         "browser_path": browser_path or "",
+        "message": summary_msg,
         "account": profile.safe_dict(),
     }

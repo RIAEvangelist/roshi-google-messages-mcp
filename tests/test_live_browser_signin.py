@@ -223,6 +223,9 @@ def test_live_cdp_attach_cleans_up_temp_tab_and_detaches_without_closing_browser
     assert res["status"] == "connected"
     assert res["auth_source"] == "live_browser_cdp"
     assert res["browser"] == "chrome"
+    assert res["already_paired_in_browser"] is True
+    assert res["pairing_method"] == "google_account"
+    assert "Device pairing complete!" in res["message"]
     fake_pw.chromium.connect_over_cdp.assert_called_once_with(
         "ws://127.0.0.1:9222/devtools/browser/test-id",
         timeout=60_000,
@@ -233,8 +236,134 @@ def test_live_cdp_attach_cleans_up_temp_tab_and_detaches_without_closing_browser
     # Cookies were saved encrypted via DPAPI / OS crypto
     prof = store.get_account("personal")
     assert prof.email == "roshi@example.com"
+    assert prof.pairing_method == "google_account"
     loaded = store.load_cookies(prof)
     assert any(c["name"] == "SAPISID" for c in loaded)
+
+
+def test_vault_dashboard_endpoints_search_sync_and_otp_redaction(tmp_path: Path) -> None:
+    """Dashboard exposes conversations, thread messages, FTS5 search (OTP redacted), and loopback-only live sync."""
+    state_dir = tmp_path / "state"
+    vault_dir = tmp_path / "vault"
+    store = auth.AccountStore(state_dir=state_dir)
+    prof = store.upsert_account(
+        auth.AccountProfile(
+            alias="roshi",
+            mode="web",
+            pairing_method="google_account",
+            email="roshi@example.com",
+            extra={"browser": "chrome", "auth_source": "live_browser_cdp"},
+        ),
+        make_default=True,
+    )
+    pol = policy.PrivacyPolicy(path=state_dir / "privacy_policy.json")
+    pol.enable_redaction_preset("otp")
+    vlt = vault.MessagesVault(vault_dir=vault_dir, policy=pol)
+    vlt.upsert_conversation(
+        prof.alias,
+        {
+            "conversation_id": "conv_mom",
+            "display_name": "Mom",
+            "phone_numbers": ["+15551234567"],
+            "snippet": "Dinner at 6pm",
+            "last_message_ms": 1_730_000_000_000,
+        },
+        account_email=prof.email,
+    )
+    vlt.upsert_message(
+        prof.alias,
+        {
+            "conversation_id": "conv_mom",
+            "conversation_name": "Mom",
+            "message_id": "m1",
+            "sender_name": "Mom",
+            "is_outgoing": False,
+            "protocol": "RCS",
+            "timestamp_ms": 1_730_000_000_000,
+            "text": "Dinner at 6pm! Your verification code is 849201.",
+        },
+        account_email=prof.email,
+    )
+
+    mgr = hosting.HostingManager(state_dir=state_dir, vault_dir=vault_dir)
+    with mock.patch.object(hosting, "register_async"):
+        mgr.start(port=0, bind_host="127.0.0.1")
+        try:
+            port = mgr.bound_port
+            assert port and port > 0
+
+            # HTML includes Messages & Search tab and Pairing Complete celebration panel
+            code, html_body, _ = _http_call(port, "/")
+            assert code == 200
+            assert "Messages &amp; Search" in html_body
+            assert "Device Pairing Complete!" in html_body
+            assert "Sync Messages Now" in html_body
+
+            # Conversations list
+            code, body, _ = _http_call(port, "/api/v1/vault/conversations")
+            assert code == 200
+            cdata = json.loads(body)
+            assert cdata["count"] == 1
+            assert cdata["conversations"][0]["display_name"] == "Mom"
+
+            # Messages thread (OTP code redacted!)
+            code, body, _ = _http_call(port, "/api/v1/vault/messages?conversation=conv_mom&account=roshi")
+            assert code == 200
+            mdata = json.loads(body)
+            assert mdata["count"] == 1
+            assert "Dinner at 6pm!" in mdata["messages"][0]["text"]
+            assert "849201" not in body
+
+            # FTS5 search
+            code, body, _ = _http_call(port, "/api/v1/vault/search?q=Dinner")
+            assert code == 200
+            sdata = json.loads(body)
+            assert sdata["count"] == 1
+            assert sdata["results"][0]["conversation_id"] == "conv_mom"
+            assert "849201" not in body
+
+            # Live sync endpoint enforces loopback-only 403 for LAN clients
+            mgr.enable_intranet(require_auth=False, rebind=False, sync_server_manager=False)
+            code, _, _ = _http_call(
+                port,
+                "/api/v1/vault/sync",
+                method="POST",
+                payload={"account": "roshi"},
+                headers={"X-Forwarded-For": "192.168.1.50"},
+            )
+            assert code == 403
+
+            # Live sync job runs cleanly in background
+            fake_cli = mock.MagicMock()
+            fake_cli.sync_all_conversations.return_value = {
+                "synced_conversations": 3,
+                "messages_fetched": 25,
+                "messages_added": 7,
+                "results": [],
+                "vault_stats": vlt.stats(),
+            }
+            with mock.patch.object(mgr, "_client", return_value=fake_cli):
+                code, body, _ = _http_call(port, "/api/v1/vault/sync", method="POST", payload={"account": "roshi"})
+                assert code == 200
+                started = json.loads(body)
+                assert started["status"] == "started"
+                import time as _t
+
+                final_job = None
+                for _ in range(40):
+                    code, sbody, _ = _http_call(port, "/api/v1/vault/sync/status")
+                    assert code == 200
+                    st = json.loads(sbody)
+                    if st["sync_job"] and st["sync_job"]["status"] != "running":
+                        final_job = st["sync_job"]
+                        break
+                    _t.sleep(0.05)
+                assert final_job is not None
+                assert final_job["status"] == "completed"
+                assert final_job["synced_conversations"] == 3
+                assert final_job["messages_added"] == 7
+        finally:
+            mgr.stop()
 
 
 def test_isolated_fallback_uses_zero_unsupported_flags_and_hydrates_cookies(tmp_path: Path) -> None:
