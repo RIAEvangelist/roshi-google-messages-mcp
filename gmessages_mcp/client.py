@@ -13,10 +13,13 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import json
 import mimetypes
 import re
 import subprocess
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -25,6 +28,7 @@ from .auth import (
     MESSAGES_WEB_CONVERSATIONS_URL,
     AccountProfile,
     AccountStore,
+    _resolve_active_dashboard_port,
     _sanitize_playwright_cookies,
     _wake_live_browser_for_cdp,
     bring_browser_window_to_front,
@@ -33,7 +37,9 @@ from .auth import (
     detect_system_browser_channel,
     open_remote_debugging_setup,
 )
+from .browser_bridge import PersistentCDPBridge
 from .policy import PrivacyPolicy, normalize_phone_digits
+from .tab_indicator import clear_agent_control_indicator, set_agent_control_indicator
 from .vault import (
     MessagesVault,
     format_e164_best_effort,
@@ -59,10 +65,106 @@ class GoogleMessagesClient:
         store: AccountStore,
         policy: PrivacyPolicy,
         vault: MessagesVault,
+        *,
+        cdp_bridge: PersistentCDPBridge | None = None,
+        allow_daemon_proxy: bool = True,
     ) -> None:
         self.store = store
         self.policy = policy
         self.vault = vault
+        self._cdp_bridge = cdp_bridge
+        self._local_bridge: PersistentCDPBridge | None = None
+        self._allow_daemon_proxy = bool(allow_daemon_proxy)
+
+    def _is_live_cdp_profile(self, profile: AccountProfile) -> bool:
+        extra = profile.extra if isinstance(profile.extra, dict) else {}
+        return str(extra.get("auth_source") or "").strip() == "live_browser_cdp"
+
+    def _saved_browser_for(self, profile: AccountProfile) -> str:
+        extra = profile.extra if isinstance(profile.extra, dict) else {}
+        return str(extra.get("browser") or "chrome").strip() or "chrome"
+
+    def _get_persistent_bridge(self) -> PersistentCDPBridge:
+        if self._cdp_bridge is not None:
+            return self._cdp_bridge
+        if self._local_bridge is None:
+            self._local_bridge = PersistentCDPBridge(state_dir=self.store.state_dir)
+        return self._local_bridge
+
+    def _try_daemon_bridge_execute(
+        self,
+        op: str,
+        payload: dict[str, Any],
+        *,
+        timeout: float = 180.0,
+    ) -> tuple[bool, Any]:
+        """Route live-CDP calls through the Default-desktop daemon's persistent CDP bridge when running.
+
+        Returns `(True, result)` when handled by the daemon, or `(False, None)` when the daemon is offline.
+        Re-raises domain errors (PermissionError, ValueError, LookupError, RuntimeError) faithfully.
+        """
+        if self._cdp_bridge is not None or not self._allow_daemon_proxy:
+            return False, None
+        port = _resolve_active_dashboard_port(self.store.state_dir)
+        url = f"http://127.0.0.1:{port}/api/v1/bridge/execute"
+        body = json.dumps({"op": op, **payload}).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                data = json.loads(raw) if raw.strip() else {}
+                return True, data.get("result")
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8", errors="replace")
+            try:
+                err_obj = json.loads(raw)
+                msg = str(err_obj.get("error") or raw)
+                err_type = str(err_obj.get("error_type") or "")
+            except Exception:
+                msg = raw or str(exc)
+                err_type = ""
+            if exc.code == 403 or err_type == "PermissionError":
+                raise PermissionError(msg) from exc
+            if exc.code == 404 or err_type == "LookupError":
+                raise LookupError(msg) from exc
+            if exc.code == 400 or err_type == "ValueError":
+                raise ValueError(msg) from exc
+            if exc.code == 408 or err_type == "TimeoutError":
+                raise TimeoutError(msg) from exc
+            raise RuntimeError(msg) from exc
+        except (urllib.error.URLError, OSError):
+            return False, None
+
+    def _run_with_page(
+        self,
+        profile: AccountProfile,
+        callback: Callable[[Any, Any], Any],
+        *,
+        target_url: str | None = None,
+        status_text: str = "Agent Active",
+        headless: bool = True,
+    ) -> Any:
+        """Run a page callback on the persistent live-CDP bridge (for live accounts) or isolated profile."""
+        if self._is_live_cdp_profile(profile):
+            bridge = self._get_persistent_bridge()
+            return bridge.run_on_live_tab(
+                self._saved_browser_for(profile),
+                callback,
+                target_url=target_url or self._web_url(profile),
+                status_text=status_text,
+                keep_watching_badge=True,
+            )
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as p:
+            with self._open_session(p, profile, target_url=target_url, headless=headless) as (ctx, page, _cdp):
+                return callback(ctx, page)
 
     # ------------------------------------------------------------------
     # Browser Session Helper (`messages.google.com/web`)
@@ -256,6 +358,14 @@ class GoogleMessagesClient:
             cached = self.vault.list_conversations(account=profile.alias, search=search, limit=limit)
             return {"account": profile.alias, "mode": "local", "count": len(cached), "conversations": cached}
 
+        if self._is_live_cdp_profile(profile):
+            handled, delegated = self._try_daemon_bridge_execute(
+                "list_conversations",
+                {"account": profile.alias, "search": search, "limit": limit},
+            )
+            if handled and isinstance(delegated, dict):
+                return delegated
+
         raw_convs = self._web_list_conversations(profile, limit=limit)
         q = (search or "").strip().lower()
         filtered: list[dict[str, Any]] = []
@@ -394,6 +504,7 @@ class GoogleMessagesClient:
         if not cur_url.startswith("https://messages.google.com/web/conversations"):
             page.goto(url, wait_until="domcontentloaded", timeout=40_000)
             page.wait_for_timeout(3500)
+        set_agent_control_indicator(page, "Loading conversations…", mode="active")
         self._ensure_active_session(page)
         try:
             page.wait_for_selector(
@@ -484,11 +595,13 @@ class GoogleMessagesClient:
         return convs
 
     def _web_list_conversations(self, profile: AccountProfile, *, limit: int = 80) -> list[dict[str, Any]]:
-        from playwright.sync_api import sync_playwright
-
-        with sync_playwright() as p:
-            with self._open_session(p, profile, target_url=self._web_url(profile), headless=True) as (_ctx, page, _cdp):
-                return self._scrape_conversations_from_page(page, profile, limit=limit)
+        return self._run_with_page(
+            profile,
+            lambda _ctx, page: self._scrape_conversations_from_page(page, profile, limit=limit),
+            target_url=self._web_url(profile),
+            status_text="Listing conversations…",
+            headless=True,
+        )
 
     def _scrape_messages_from_page(
         self,
@@ -503,6 +616,7 @@ class GoogleMessagesClient:
         url = self._web_url(profile, conversation_id)
         page.goto(url, wait_until="domcontentloaded", timeout=40_000)
         page.wait_for_timeout(2000)
+        set_agent_control_indicator(page, f"Syncing {conversation_name[:26]}…", mode="active")
         self._ensure_active_session(page)
         try:
             page.wait_for_selector(
@@ -717,18 +831,20 @@ class GoogleMessagesClient:
         limit: int = 100,
         download_media: bool = True,
     ) -> list[dict[str, Any]]:
-        from playwright.sync_api import sync_playwright
-
-        with sync_playwright() as p:
-            with self._open_session(p, profile, target_url=self._web_url(profile, conversation_id), headless=True) as (_ctx, page, _cdp):
-                return self._scrape_messages_from_page(
-                    page,
-                    profile,
-                    conversation_id,
-                    conversation_name,
-                    limit=limit,
-                    download_media=download_media,
-                )
+        return self._run_with_page(
+            profile,
+            lambda _ctx, page: self._scrape_messages_from_page(
+                page,
+                profile,
+                conversation_id,
+                conversation_name,
+                limit=limit,
+                download_media=download_media,
+            ),
+            target_url=self._web_url(profile, conversation_id),
+            status_text=f"Reading {conversation_name[:26]}…",
+            headless=True,
+        )
 
     def _persist_synced_messages(
         self,
@@ -803,6 +919,20 @@ class GoogleMessagesClient:
             {"conversation_id": conv_id, "display_name": conv_name}, account=profile.alias
         )
 
+        if self._is_live_cdp_profile(profile):
+            handled, delegated = self._try_daemon_bridge_execute(
+                "sync_conversation",
+                {
+                    "conversation": conversation,
+                    "account": profile.alias,
+                    "max_messages": max_messages,
+                    "download_media": download_media,
+                    "detect_remote_deletions": detect_remote_deletions,
+                },
+            )
+            if handled and isinstance(delegated, dict):
+                return delegated
+
         raw_msgs = self._web_fetch_messages(
             profile,
             conv_id,
@@ -842,6 +972,21 @@ class GoogleMessagesClient:
                     pass
 
         profiles = self.store.list_accounts() if all_accounts else [self.store.get_account(account)]
+        if progress_cb is None and any(self._is_live_cdp_profile(pr) for pr in profiles if pr.mode != "local"):
+            handled, delegated = self._try_daemon_bridge_execute(
+                "sync_all",
+                {
+                    "account": account,
+                    "all_accounts": all_accounts,
+                    "max_conversations": max_conversations,
+                    "max_messages_per_conversation": max_messages_per_conversation,
+                    "download_media": download_media,
+                },
+                timeout=300.0,
+            )
+            if handled and isinstance(delegated, dict):
+                return delegated
+
         results: list[dict[str, Any]] = []
         total_added = 0
         total_fetched = 0
@@ -856,68 +1001,77 @@ class GoogleMessagesClient:
                 {
                     "stage": "connecting",
                     "account": prof.alias,
-                    "message": f"Connecting to Google Messages for '{prof.alias}' (click 'Allow' in Chrome if prompted)…",
+                    "message": f"Connecting to Google Messages for '{prof.alias}' (reusing live session if open)…",
                 }
             )
-            with sync_playwright() as p:
-                with self._open_session(p, prof, target_url=self._web_url(prof), headless=True) as (_ctx, page, _cdp):
+
+            def _sync_profile_on_page(_ctx: Any, page: Any, _prof: AccountProfile = prof) -> None:
+                nonlocal total_added, total_fetched
+                _emit(
+                    {
+                        "stage": "listing",
+                        "account": _prof.alias,
+                        "message": f"Loading conversation list for '{_prof.alias}'…",
+                    }
+                )
+                raw_convs = self._scrape_conversations_from_page(page, _prof, limit=max_conversations)
+                allowed_convs: list[dict[str, Any]] = []
+                for conv in raw_convs:
+                    if self.policy.is_conversation_ignored(conv):
+                        continue
+                    self.vault.upsert_conversation(_prof.alias, conv, account_email=_prof.email)
+                    allowed_convs.append(conv)
+
+                total_convs = len(allowed_convs)
+                for idx, conv in enumerate(allowed_convs, start=1):
+                    red_name = self.policy.redact_text(conv["display_name"])
                     _emit(
                         {
-                            "stage": "listing",
-                            "account": prof.alias,
-                            "message": f"Loading conversation list for '{prof.alias}'…",
+                            "stage": "syncing",
+                            "account": _prof.alias,
+                            "current": idx,
+                            "total": total_convs,
+                            "conversation": red_name,
+                            "messages_added": total_added,
+                            "message": f"Syncing {idx}/{total_convs}: {red_name}…",
                         }
                     )
-                    raw_convs = self._scrape_conversations_from_page(page, prof, limit=max_conversations)
-                    allowed_convs: list[dict[str, Any]] = []
-                    for conv in raw_convs:
-                        if self.policy.is_conversation_ignored(conv):
-                            continue
-                        self.vault.upsert_conversation(prof.alias, conv, account_email=prof.email)
-                        allowed_convs.append(conv)
-
-                    total_convs = len(allowed_convs)
-                    for idx, conv in enumerate(allowed_convs, start=1):
-                        red_name = self.policy.redact_text(conv["display_name"])
-                        _emit(
+                    try:
+                        raw_msgs = self._scrape_messages_from_page(
+                            page,
+                            _prof,
+                            conv["conversation_id"],
+                            conv["display_name"],
+                            limit=max_messages_per_conversation,
+                            download_media=download_media,
+                        )
+                        one = self._persist_synced_messages(
+                            _prof,
+                            conv["conversation_id"],
+                            conv["display_name"],
+                            raw_msgs,
+                            detect_remote_deletions=True,
+                        )
+                        total_added += int(one.get("added") or 0)
+                        total_fetched += int(one.get("fetched") or 0)
+                        results.append(one)
+                    except Exception as exc:
+                        results.append(
                             {
-                                "stage": "syncing",
-                                "account": prof.alias,
-                                "current": idx,
-                                "total": total_convs,
-                                "conversation": red_name,
-                                "messages_added": total_added,
-                                "message": f"Syncing {idx}/{total_convs}: {red_name}…",
+                                "account": _prof.alias,
+                                "conversation_id": conv["conversation_id"],
+                                "conversation_name": red_name,
+                                "error": str(exc),
                             }
                         )
-                        try:
-                            raw_msgs = self._scrape_messages_from_page(
-                                page,
-                                prof,
-                                conv["conversation_id"],
-                                conv["display_name"],
-                                limit=max_messages_per_conversation,
-                                download_media=download_media,
-                            )
-                            one = self._persist_synced_messages(
-                                prof,
-                                conv["conversation_id"],
-                                conv["display_name"],
-                                raw_msgs,
-                                detect_remote_deletions=True,
-                            )
-                            total_added += int(one.get("added") or 0)
-                            total_fetched += int(one.get("fetched") or 0)
-                            results.append(one)
-                        except Exception as exc:
-                            results.append(
-                                {
-                                    "account": prof.alias,
-                                    "conversation_id": conv["conversation_id"],
-                                    "conversation_name": red_name,
-                                    "error": str(exc),
-                                }
-                            )
+
+            self._run_with_page(
+                prof,
+                _sync_profile_on_page,
+                target_url=self._web_url(prof),
+                status_text=f"Syncing {prof.alias}…",
+                headless=True,
+            )
 
             prof.last_sync_at = now_iso()
             self.store.upsert_account(prof, make_default=prof.is_default)
@@ -1071,6 +1225,20 @@ class GoogleMessagesClient:
                 "Pair a Google Messages web account with `connect_account(mode='web')`."
             )
 
+        if self._is_live_cdp_profile(profile):
+            handled, delegated = self._try_daemon_bridge_execute(
+                "send_message",
+                {
+                    "recipient_or_conversation": recipient_or_conversation,
+                    "text": text,
+                    "account": profile.alias,
+                    "attachments": validated_files,
+                    "dry_run": False,
+                },
+            )
+            if handled and isinstance(delegated, dict):
+                return delegated
+
         res = self._web_send_message(
             profile,
             conversation_id=conv_id,
@@ -1138,63 +1306,71 @@ class GoogleMessagesClient:
         text: str,
         attachments: list[str],
     ) -> dict[str, Any]:
-        from playwright.sync_api import sync_playwright
+        target = self._web_url(profile, conversation_id) if conversation_id else self._web_url(profile, "new")
 
-        with sync_playwright() as p:
-            target = self._web_url(profile, conversation_id) if conversation_id else self._web_url(profile, "new")
-            with self._open_session(p, profile, target_url=target, headless=True) as (_ctx, page, _cdp):
-                if conversation_id:
-                    page.goto(self._web_url(profile, conversation_id), wait_until="domcontentloaded", timeout=40_000)
-                    page.wait_for_timeout(3500)
-                    self._ensure_active_session(page)
-                    self._maybe_refresh_self_avatar(page, profile)
-                else:
-                    page.goto(self._web_url(profile, "new"), wait_until="domcontentloaded", timeout=40_000)
-                    page.wait_for_timeout(3500)
-                    self._ensure_active_session(page)
-                    self._maybe_refresh_self_avatar(page, profile)
-                    to_input = page.locator(
-                        'input[placeholder*="name, phone"], input[aria-label*="Type a name"], mws-contact-selector-button input, input[type="text"]'
-                    ).first
-                    to_input.wait_for(state="visible", timeout=20_000)
-                    to_input.fill(recipient_query)
-                    page.wait_for_timeout(1200)
-                    page.keyboard.press("Enter")
-                    page.wait_for_timeout(1500)
-
-                if attachments:
-                    file_inputs = page.locator('input[type="file"]')
-                    if file_inputs.count() == 0:
-                        attach_btn = page.locator(
-                            'button[aria-label*="Attach"], button[aria-label*="Select attachments"], mws-message-compose-attachments button'
-                        ).first
-                        attach_btn.click()
-                        page.wait_for_timeout(800)
-                        file_inputs = page.locator('input[type="file"]')
-                    file_inputs.first.set_input_files(attachments)
-                    page.wait_for_timeout(2000)
-
-                if text:
-                    box = page.locator(
-                        'mws-autosize-textarea textarea, textarea[aria-label*="message"], div[role="textbox"][contenteditable="true"]'
-                    ).first
-                    box.wait_for(state="visible", timeout=20_000)
-                    box.click()
-                    box.fill(text)
-
-                send_btn = page.locator(
-                    'mws-message-send-button button, button[aria-label*="Send"], button[data-e2e-send-text-button]'
+        def _do_send(_ctx: Any, page: Any) -> dict[str, Any]:
+            if conversation_id:
+                page.goto(self._web_url(profile, conversation_id), wait_until="domcontentloaded", timeout=40_000)
+                page.wait_for_timeout(3500)
+                set_agent_control_indicator(page, "Sending message…", mode="active")
+                self._ensure_active_session(page)
+                self._maybe_refresh_self_avatar(page, profile)
+            else:
+                page.goto(self._web_url(profile, "new"), wait_until="domcontentloaded", timeout=40_000)
+                page.wait_for_timeout(3500)
+                set_agent_control_indicator(page, f"Messaging {recipient_query[:22]}…", mode="active")
+                self._ensure_active_session(page)
+                self._maybe_refresh_self_avatar(page, profile)
+                to_input = page.locator(
+                    'input[placeholder*="name, phone"], input[aria-label*="Type a name"], mws-contact-selector-button input, input[type="text"]'
                 ).first
-                if send_btn.is_visible() and send_btn.is_enabled():
-                    send_btn.click()
-                else:
-                    page.keyboard.press("Enter")
+                to_input.wait_for(state="visible", timeout=20_000)
+                to_input.fill(recipient_query)
+                page.wait_for_timeout(1200)
+                page.keyboard.press("Enter")
+                page.wait_for_timeout(1500)
+
+            if attachments:
+                file_inputs = page.locator('input[type="file"]')
+                if file_inputs.count() == 0:
+                    attach_btn = page.locator(
+                        'button[aria-label*="Attach"], button[aria-label*="Select attachments"], mws-message-compose-attachments button'
+                    ).first
+                    attach_btn.click()
+                    page.wait_for_timeout(800)
+                    file_inputs = page.locator('input[type="file"]')
+                file_inputs.first.set_input_files(attachments)
                 page.wait_for_timeout(2000)
 
-                cur_url = page.url or ""
-                m = re.search(r"/web/conversations/([^/?#]+)", cur_url)
-                final_cid = m.group(1) if m else conversation_id
-                return {"conversation_id": final_cid}
+            if text:
+                box = page.locator(
+                    'mws-autosize-textarea textarea, textarea[aria-label*="message"], div[role="textbox"][contenteditable="true"]'
+                ).first
+                box.wait_for(state="visible", timeout=20_000)
+                box.click()
+                box.fill(text)
+
+            send_btn = page.locator(
+                'mws-message-send-button button, button[aria-label*="Send"], button[data-e2e-send-text-button]'
+            ).first
+            if send_btn.is_visible() and send_btn.is_enabled():
+                send_btn.click()
+            else:
+                page.keyboard.press("Enter")
+            page.wait_for_timeout(2000)
+
+            cur_url = page.url or ""
+            m = re.search(r"/web/conversations/([^/?#]+)", cur_url)
+            final_cid = m.group(1) if m else conversation_id
+            return {"conversation_id": final_cid}
+
+        return self._run_with_page(
+            profile,
+            _do_send,
+            target_url=target,
+            status_text="Sending message…",
+            headless=True,
+        )
 
     def add_reaction(
         self,
@@ -1221,23 +1397,42 @@ class GoogleMessagesClient:
             }
         if profile.mode == "local":
             raise ValueError("Cannot send reactions on a local archive-only account.")
-        # Attempt reaction via Google Messages web UI
-        from playwright.sync_api import sync_playwright
+        if self._is_live_cdp_profile(profile):
+            handled, delegated = self._try_daemon_bridge_execute(
+                "add_reaction",
+                {
+                    "conversation": conversation,
+                    "message_id": message_id,
+                    "emoji": emoji,
+                    "account": profile.alias,
+                    "dry_run": False,
+                },
+            )
+            if handled and isinstance(delegated, dict):
+                return delegated
 
-        with sync_playwright() as p:
-            with self._open_session(p, profile, target_url=self._web_url(profile, conv_id), headless=True) as (_ctx, page, _cdp):
-                page.goto(self._web_url(profile, conv_id), wait_until="domcontentloaded", timeout=40_000)
-                page.wait_for_timeout(3500)
-                self._ensure_active_session(page)
-                target = page.locator(f'[msg-id="{message_id}"], [data-e2e-message-id="{message_id}"]').first
-                target.hover(timeout=10_000)
-                page.wait_for_timeout(500)
-                rx_btn = target.locator('button[aria-label*="Add reaction"], button[aria-label*="React"]').first
-                rx_btn.click(timeout=8_000)
-                page.wait_for_timeout(600)
-                emoji_btn = page.locator(f'button:has-text("{emoji}")').first
-                emoji_btn.click(timeout=8_000)
-                page.wait_for_timeout(800)
+        def _do_react(_ctx: Any, page: Any) -> None:
+            page.goto(self._web_url(profile, conv_id), wait_until="domcontentloaded", timeout=40_000)
+            page.wait_for_timeout(3500)
+            set_agent_control_indicator(page, f"Adding reaction {emoji}…", mode="active")
+            self._ensure_active_session(page)
+            target = page.locator(f'[msg-id="{message_id}"], [data-e2e-message-id="{message_id}"]').first
+            target.hover(timeout=10_000)
+            page.wait_for_timeout(500)
+            rx_btn = target.locator('button[aria-label*="Add reaction"], button[aria-label*="React"]').first
+            rx_btn.click(timeout=8_000)
+            page.wait_for_timeout(600)
+            emoji_btn = page.locator(f'button:has-text("{emoji}")').first
+            emoji_btn.click(timeout=8_000)
+            page.wait_for_timeout(800)
+
+        self._run_with_page(
+            profile,
+            _do_react,
+            target_url=self._web_url(profile, conv_id),
+            status_text=f"Reacting {emoji}…",
+            headless=True,
+        )
         return {"dry_run": False, "status": "reacted", "conversation_id": conv_id, "message_id": message_id, "emoji": emoji}
 
     def manage_conversation(

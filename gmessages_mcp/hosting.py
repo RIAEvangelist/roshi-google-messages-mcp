@@ -47,6 +47,7 @@ from .auth import (
     set_preferred_browser,
     slugify_account,
 )
+from .browser_bridge import PersistentCDPBridge
 from .desktop_app import (
     APP_NAME,
     SERVICE_WORKER_JS,
@@ -2698,6 +2699,7 @@ class HostingManager:
         self._sync_jobs_lock = threading.Lock()
         self._sync_jobs: dict[str, dict[str, Any]] = {}
         self._last_sync_job_id: str | None = None
+        self._cdp_bridge = PersistentCDPBridge(state_dir=self.state_dir)
         self._server: _SanctuaryHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._bound_host: str | None = None
@@ -2900,7 +2902,70 @@ class HostingManager:
         from .vault import MessagesVault
 
         vlt = MessagesVault(vault_dir=self._explicit_vault_dir, policy=pol)
-        return GoogleMessagesClient(store=self._account_store(), policy=pol, vault=vlt)
+        return GoogleMessagesClient(
+            store=self._account_store(),
+            policy=pol,
+            vault=vlt,
+            cdp_bridge=self._cdp_bridge,
+            allow_daemon_proxy=False,
+        )
+
+    def execute_bridge_op(self, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """Execute a live-browser client operation on the daemon's persistent keep-alive CDP session."""
+        op = str(payload.get("op") or "").strip().lower()
+        cli_obj = self._client()
+        try:
+            if op == "list_conversations":
+                res = cli_obj.list_conversations_live(
+                    account=payload.get("account"),
+                    search=payload.get("search"),
+                    limit=int(payload.get("limit") or 80),
+                )
+            elif op == "sync_conversation":
+                res = cli_obj.sync_conversation(
+                    str(payload.get("conversation") or ""),
+                    account=payload.get("account"),
+                    max_messages=int(payload.get("max_messages") or 200),
+                    download_media=bool(payload.get("download_media", True)),
+                    detect_remote_deletions=bool(payload.get("detect_remote_deletions", True)),
+                )
+            elif op == "sync_all":
+                res = cli_obj.sync_all_conversations(
+                    account=payload.get("account"),
+                    all_accounts=bool(payload.get("all_accounts", False)),
+                    max_conversations=int(payload.get("max_conversations") or 30),
+                    max_messages_per_conversation=int(payload.get("max_messages_per_conversation") or 100),
+                    download_media=bool(payload.get("download_media", True)),
+                )
+            elif op == "send_message":
+                res = cli_obj.send_message(
+                    str(payload.get("recipient_or_conversation") or ""),
+                    str(payload.get("text") or ""),
+                    account=payload.get("account"),
+                    attachments=list(payload.get("attachments") or []) or None,
+                    dry_run=bool(payload.get("dry_run", True)),
+                )
+            elif op == "add_reaction":
+                res = cli_obj.add_reaction(
+                    str(payload.get("conversation") or ""),
+                    str(payload.get("message_id") or ""),
+                    str(payload.get("emoji") or ""),
+                    account=payload.get("account"),
+                    dry_run=bool(payload.get("dry_run", True)),
+                )
+            else:
+                return int(HTTPStatus.BAD_REQUEST), {"error": f"Unsupported bridge op {op!r}.", "error_type": "ValueError"}
+            return int(HTTPStatus.OK), {"status": "ok", "op": op, "result": res, "bridge": self._cdp_bridge.status()}
+        except PermissionError as exc:
+            return int(HTTPStatus.FORBIDDEN), {"error": str(exc), "error_type": "PermissionError"}
+        except LookupError as exc:
+            return int(HTTPStatus.NOT_FOUND), {"error": str(exc), "error_type": "LookupError"}
+        except ValueError as exc:
+            return int(HTTPStatus.BAD_REQUEST), {"error": str(exc), "error_type": "ValueError"}
+        except TimeoutError as exc:
+            return int(HTTPStatus.REQUEST_TIMEOUT), {"error": str(exc), "error_type": "TimeoutError"}
+        except Exception as exc:
+            return int(HTTPStatus.INTERNAL_SERVER_ERROR), {"error": _sanitize_error_text(exc), "error_type": type(exc).__name__}
 
     def _get_sync_job(self) -> dict[str, Any] | None:
         with self._sync_jobs_lock:
@@ -3894,6 +3959,12 @@ class HostingManager:
                     )
                     return
 
+                if path == "/api/v1/bridge/status":
+                    if not self._enforce_access(require_auth_if_intranet=True):
+                        return
+                    self._send_json({"status": "ok", "bridge": manager._cdp_bridge.status()})
+                    return
+
                 if path == "/api/v1/vault/sync/status":
                     if not self._enforce_access(require_auth_if_intranet=True):
                         return
@@ -4044,6 +4115,21 @@ class HostingManager:
                         )
                         self._send_json(res)
                         return
+
+                if path == "/api/v1/bridge/execute":
+                    if not self._client_is_loopback():
+                        self._drain_unread_body()
+                        self._send_json(
+                            {"error": "Persistent browser bridge endpoints are strictly restricted to local loopback requests."},
+                            status=HTTPStatus.FORBIDDEN,
+                        )
+                        return
+                    body = self._read_json_body()
+                    if body is None:
+                        return
+                    status_code, res = manager.execute_bridge_op(body)
+                    self._send_json(res, status=status_code)
+                    return
 
                 if path == "/api/v1/vault/sync":
                     if not self._client_is_loopback():
@@ -4256,6 +4342,11 @@ class HostingManager:
                 pass
         if thr is not None and thr.is_alive() and thr is not threading.current_thread():
             thr.join(timeout=2.0)
+
+        try:
+            self._cdp_bridge.close()
+        except Exception:
+            pass
 
         self.stop_background_process()
         return self.status()

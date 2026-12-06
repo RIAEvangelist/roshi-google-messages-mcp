@@ -38,6 +38,7 @@ from typing import Any, Callable, Iterator
 
 from .crypto import active_crypto_backend, read_encrypted_file, write_encrypted_file
 from .policy import DEFAULT_STATE_DIR
+from .tab_indicator import clear_agent_control_indicator, set_agent_control_indicator
 
 MESSAGES_WEB_ORIGIN = "https://messages.google.com"
 MESSAGES_WEB_AUTH_URL = "https://messages.google.com/web/authentication"
@@ -1767,6 +1768,7 @@ def browser_login_google_messages(
                     if opened_temp_tab or not cur_pg_url.lower().startswith("https://messages.google.com/web"):
                         _emit("navigating", "Opening messages.google.com/web in your live browser…")
                         page.goto(target_url, wait_until="domcontentloaded", timeout=40_000)
+                    set_agent_control_indicator(page, "Connecting account…", mode="active")
                     poll_result = _poll_google_messages_session(
                         context,
                         page,
@@ -1776,6 +1778,11 @@ def browser_login_google_messages(
                     )
                     auth_source = "live_browser_cdp"
                 finally:
+                    if page is not None:
+                        try:
+                            clear_agent_control_indicator(page)
+                        except Exception:
+                            pass
                     if page is not None and opened_temp_tab:
                         try:
                             other_pages = [

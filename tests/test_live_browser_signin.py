@@ -168,7 +168,7 @@ def test_live_cdp_attach_cleans_up_temp_tab_and_detaches_without_closing_browser
     temp_page = mock.MagicMock()
     temp_page.url = "https://messages.google.com/web/conversations"
     temp_page.locator.return_value.count.return_value = 0
-    temp_page.evaluate.side_effect = [True, "roshi@example.com"]
+    temp_page.evaluate.side_effect = [{"ok": True}, {"hasDom": True, "count": 4}, "roshi@example.com", None, {"ok": True}]
 
     fake_ctx = mock.MagicMock()
     fake_ctx.pages = [existing_page]
