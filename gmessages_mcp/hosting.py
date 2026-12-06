@@ -37,6 +37,7 @@ from typing import Any, Callable, Mapping
 from . import __version__
 from .auth import (
     AccountStore,
+    bring_browser_window_to_front,
     browser_login_google_messages,
     detect_installed_browsers,
     get_preferred_browser,
@@ -885,6 +886,24 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
     .pairing-success-panel h3 {{ margin: 0 0 8px; font-size: 1.2rem; color: #a7f3d0; }}
     .pairing-success-msg {{ font-size: 0.9rem; color: var(--text); line-height: 1.5; margin: 0 0 14px; }}
     .pairing-success-badges {{ display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; margin-bottom: 16px; }}
+    /* Circular User & Responder Avatars */
+    .avatar-circle {{
+      width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-weight: 700; font-size: 0.82rem; color: var(--gold-bright);
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.2), rgba(212, 168, 83, 0.22));
+      border: 1px solid rgba(212, 168, 83, 0.42); overflow: hidden;
+    }}
+    .avatar-circle.sm {{ width: 26px; height: 26px; font-size: 0.7rem; }}
+    .avatar-circle img {{ width: 100%; height: 100%; object-fit: cover; display: block; }}
+    .conv-row-flex {{ display: flex; align-items: center; gap: 10px; }}
+    .conv-row-body {{ min-width: 0; flex: 1; }}
+    .msg-line-flex {{ display: flex; align-items: flex-end; gap: 8px; max-width: 86%; }}
+    .msg-line-flex.in {{ align-self: flex-start; }}
+    .msg-line-flex.out {{ align-self: flex-end; flex-direction: row-reverse; }}
+    .msg-line-flex .msg-bubble-row {{ max-width: 100%; }}
+    .acct-head-flex {{ display: flex; align-items: center; gap: 11px; }}
+    .thread-head-flex {{ display: flex; align-items: center; gap: 10px; }}
     footer {{ text-align: center; color: var(--muted); font-size: 0.82rem; margin-top: 26px; }}
   </style>
 </head>
@@ -1021,9 +1040,12 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
 
           <div class="wb-pane">
             <div class="wb-pane-head">
-              <div>
-                <h3 id="thread-title">Select a Conversation</h3>
-                <div class="wb-pane-sub" id="thread-subtitle">Browse threads on the left or search across all synced messages above.</div>
+              <div class="thread-head-flex">
+                <div id="thread-avatar"></div>
+                <div>
+                  <h3 id="thread-title">Select a Conversation</h3>
+                  <div class="wb-pane-sub" id="thread-subtitle">Browse threads on the left or search across all synced messages above.</div>
+                </div>
               </div>
               <div class="card-actions">
                 <button id="btn-back-to-thread" class="btn-sm" type="button" style="display:none;">Back to Thread</button>
@@ -1885,19 +1907,25 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
             ? ""
             : '<button type="button" class="btn-sm" data-acct-act="verify" data-acct="' + aliasAttr + '"' + dis + '>Verify Session</button>';
 
+          const acctAv = renderAvatarHtml(acct.alias || acct.email || "?", acct.avatar_url || "", "");
           return (
             '<div class="acct-row' + (acct.is_default ? " is-default" : "") + '">' +
             '  <div class="acct-main">' +
-            '    <div class="acct-title-line">' +
-            '      <span class="acct-alias">' + aliasEsc + '</span>' +
+            '    <div class="acct-head-flex">' +
+                   acctAv +
+            '      <div style="min-width:0;flex:1;">' +
+            '        <div class="acct-title-line">' +
+            '          <span class="acct-alias">' + aliasEsc + '</span>' +
             (acct.is_default ? '<span class="badge gold">DEFAULT</span>' : "") +
-            '      <span class="badge">' + escHtml(modeBadgeText(acct)) + '</span>' +
+            '          <span class="badge">' + escHtml(modeBadgeText(acct)) + '</span>' +
             (acct.auth_source === "live_browser_cdp" && acct.mode !== "local"
               ? '<span class="badge ok">Live Browser</span>'
               : (acct.has_browser_profile && acct.mode !== "local" ? '<span class="badge ok">Profile Isolated</span>' : "")) +
+            '        </div>' +
+            '        <div class="acct-meta">' + details.join(" · ") + '</div>' +
+                     labelsHtml +
+            '      </div>' +
             '    </div>' +
-            '    <div class="acct-meta">' + details.join(" · ") + '</div>' +
-                 labelsHtml +
             '  </div>' +
             '  <div class="acct-actions">' +
                  syncBtn +
@@ -2196,6 +2224,23 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
 
     /* ---- Messages Vault, Live Sync & FTS5 Search Workbench ---- */
 
+    function initialsFor(label) {{
+      const clean = String(label || "?").replace(/[^A-Za-z0-9 ]+/g, " ").trim();
+      if (!clean) return "?";
+      const parts = clean.split(/\\s+/).filter(Boolean);
+      if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+      return clean.slice(0, 2).toUpperCase();
+    }}
+
+    function renderAvatarHtml(label, avatarUrl, extraClass) {{
+      const cls = "avatar-circle" + (extraClass ? (" " + extraClass) : "");
+      const init = escHtml(initialsFor(label));
+      if (avatarUrl) {{
+        return '<span class="' + cls + '" title="' + escHtml(label || "") + '"><img src="' + escHtml(avatarUrl) + '" alt="" loading="lazy" onerror="this.parentNode.textContent=\'' + init + '\'" /></span>';
+      }}
+      return '<span class="' + cls + '" title="' + escHtml(label || "") + '">' + init + '</span>';
+    }}
+
     function formatShortTime(isoStr) {{
       if (!isoStr) return "";
       try {{
@@ -2359,14 +2404,20 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
         const metaParts = [String(c.message_count || 0) + " msgs"];
         if (c.is_group) metaParts.push("Group");
         if (c.account) metaParts.push(escHtml(c.account));
+        const avHtml = renderAvatarHtml(c.display_name || c.conversation_id, c.avatar_url || "", "");
         return (
           '<button type="button" class="conv-item' + (isActive ? " active" : "") + '" data-conv-id="' + encodeURIComponent(c.conversation_id) + '" data-conv-acct="' + encodeURIComponent(c.account || "") + '">' +
-          '  <div class="conv-top">' +
-          '    <span class="conv-name">' + (c.unread ? '<span class="unread-dot"></span> ' : "") + name + '</span>' +
-          '    <span class="conv-time">' + t + '</span>' +
+          '  <div class="conv-row-flex">' +
+               avHtml +
+          '    <div class="conv-row-body">' +
+          '      <div class="conv-top">' +
+          '        <span class="conv-name">' + (c.unread ? '<span class="unread-dot"></span> ' : "") + name + '</span>' +
+          '        <span class="conv-time">' + t + '</span>' +
+          '      </div>' +
+          '      <div class="conv-snippet">' + snippet + '</div>' +
+          '      <div class="conv-meta">' + metaParts.join(" · ") + '</div>' +
+          '    </div>' +
           '  </div>' +
-          '  <div class="conv-snippet">' + snippet + '</div>' +
-          '  <div class="conv-meta">' + metaParts.join(" · ") + '</div>' +
           '</button>'
         );
       }}).join("");
@@ -2442,6 +2493,12 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
         if (conv.account) subParts.push("account: " + conv.account);
         document.getElementById("thread-title").textContent = conv.display_name || conv.conversation_id;
         document.getElementById("thread-subtitle").textContent = subParts.join(" · ");
+        const threadAvEl = document.getElementById("thread-avatar");
+        if (threadAvEl) {{
+          threadAvEl.innerHTML = renderAvatarHtml(conv.display_name || conv.conversation_id, conv.avatar_url || "", "");
+        }}
+        const selfAvUrl = data.self_avatar_url || "";
+        const convAvUrl = conv.avatar_url || "";
 
         const bodyEl = document.getElementById("thread-body");
         if (!msgs.length) {{
@@ -2462,15 +2519,20 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
           const flags = [];
           if ((m.edit_history || []).length) flags.push("Edited");
           if (m.deleted_remotely_at) flags.push("Preserved after remote delete");
+          const msgAvUrl = m.is_outgoing ? selfAvUrl : (m.sender_avatar_url || convAvUrl);
+          const msgAvHtml = renderAvatarHtml(m.is_outgoing ? (conv.account || "Me") : (m.sender_name || conv.display_name || "?"), msgAvUrl, "sm");
           return (
-            '<div class="msg-bubble-row ' + dir + '">' +
-            '  <div class="msg-bubble">' + escHtml(m.text || (attsHtml ? "" : "(media message)")) + attsHtml + '</div>' +
-            '  <div class="msg-bubble-meta">' +
-            '    <span>' + sender + '</span>' +
-            '    <span>· ' + ts + '</span>' +
-            '    <span class="badge muted" style="font-size:0.65rem;padding:1px 6px;">' + protoTag + '</span>' +
-                 rxHtml +
-                 (flags.length ? '<span class="badge gold" style="font-size:0.65rem;padding:1px 6px;">' + escHtml(flags.join(" · ")) + '</span>' : "") +
+            '<div class="msg-line-flex ' + dir + '">' +
+               msgAvHtml +
+            '  <div class="msg-bubble-row ' + dir + '">' +
+            '    <div class="msg-bubble">' + escHtml(m.text || (attsHtml ? "" : "(media message)")) + attsHtml + '</div>' +
+            '    <div class="msg-bubble-meta">' +
+            '      <span>' + sender + '</span>' +
+            '      <span>· ' + ts + '</span>' +
+            '      <span class="badge muted" style="font-size:0.65rem;padding:1px 6px;">' + protoTag + '</span>' +
+                   rxHtml +
+                   (flags.length ? '<span class="badge gold" style="font-size:0.65rem;padding:1px 6px;">' + escHtml(flags.join(" · ")) + '</span>' : "") +
+            '    </div>' +
             '  </div>' +
             '</div>'
           );
@@ -2856,6 +2918,18 @@ class HostingManager:
                     return _safe_sync_job_snapshot(job)
             return None
 
+    @staticmethod
+    def _avatar_api_url(account: str, entity_type: str, entity_id: str, sha: str = "") -> str:
+        qs = urllib.parse.urlencode(
+            {
+                "account": account,
+                "entity_type": entity_type,
+                "entity_id": entity_id,
+                **({"v": sha[:10]} if sha else {}),
+            }
+        )
+        return f"/api/v1/vault/avatar?{qs}"
+
     def list_vault_conversations(self, qs: Mapping[str, list[str]]) -> tuple[int, dict[str, Any]]:
         account = (qs.get("account", [""])[0] or "").strip() or None
         search = (qs.get("search", [""])[0] or "").strip() or None
@@ -2875,6 +2949,16 @@ class HostingManager:
             include_archived=include_archived,
             limit=limit,
         )
+        for c in convs:
+            if c.get("has_avatar"):
+                c["avatar_url"] = self._avatar_api_url(
+                    str(c.get("account") or ""),
+                    "conversation",
+                    str(c.get("conversation_id") or ""),
+                    str(c.get("avatar_sha256") or ""),
+                )
+            else:
+                c["avatar_url"] = ""
         return (
             int(HTTPStatus.OK),
             {
@@ -2910,11 +2994,65 @@ class HostingManager:
                 ascending=ascending,
                 limit=limit,
             )
-            return int(HTTPStatus.OK), {"status": "ok", **res}
+            conv_obj = res.get("conversation") or {}
+            acct_alias = str(conv_obj.get("account") or account or "")
+            cid = str(conv_obj.get("conversation_id") or conversation)
+            self_av = vlt.get_avatar(acct_alias, "self", acct_alias) if acct_alias else None
+            conv_av = vlt.get_avatar(acct_alias, "conversation", cid) if acct_alias else None
+            self_av_url = (
+                self._avatar_api_url(acct_alias, "self", acct_alias, str(self_av.get("sha256") or ""))
+                if (self_av and self_av.get("has_file"))
+                else ""
+            )
+            conv_av_url = (
+                self._avatar_api_url(acct_alias, "conversation", cid, str(conv_av.get("sha256") or ""))
+                if (conv_av and conv_av.get("has_file"))
+                else ""
+            )
+            conv_obj["avatar_url"] = conv_av_url
+            contact_avs = {
+                av["avatar_key"]: av
+                for av in vlt.list_avatars(account=acct_alias)
+                if av.get("entity_type") == "contact" and av.get("has_file")
+            }
+            for m in res.get("messages") or []:
+                if not m.get("is_outgoing"):
+                    sname = str(m.get("sender_name") or "").strip()
+                    ckey = vlt.make_avatar_key(acct_alias, "contact", sname)
+                    cav = contact_avs.get(ckey)
+                    if cav:
+                        m["sender_avatar_url"] = self._avatar_api_url(
+                            acct_alias, "contact", sname, str(cav.get("sha256") or "")
+                        )
+                    else:
+                        m["sender_avatar_url"] = conv_av_url
+            return int(HTTPStatus.OK), {"status": "ok", "self_avatar_url": self_av_url, **res}
         except PermissionError as exc:
             return int(HTTPStatus.FORBIDDEN), {"error": str(exc)}
         except LookupError as exc:
             return int(HTTPStatus.NOT_FOUND), {"error": str(exc)}
+
+    def get_vault_avatar_bytes(self, qs: Mapping[str, list[str]]) -> tuple[int, bytes, str]:
+        account = (qs.get("account", [""])[0] or "").strip()
+        entity_type = (qs.get("entity_type", ["conversation"])[0] or "conversation").strip().lower()
+        entity_id = (qs.get("entity_id", [""])[0] or "").strip()
+        if not account or not entity_id or entity_type not in ("self", "conversation", "contact"):
+            return int(HTTPStatus.NOT_FOUND), b"", "application/octet-stream"
+        pol = self._policy()
+        if pol.is_account_ignored(account):
+            return int(HTTPStatus.NOT_FOUND), b"", "application/octet-stream"
+        if entity_type == "conversation" and pol.is_conversation_ignored({"conversation_id": entity_id}):
+            return int(HTTPStatus.NOT_FOUND), b"", "application/octet-stream"
+        if entity_type == "contact" and pol.is_contact_ignored([entity_id]):
+            return int(HTTPStatus.NOT_FOUND), b"", "application/octet-stream"
+        vlt = self._vault()
+        av = vlt.get_avatar(account, entity_type, entity_id)
+        if not av or not av.get("has_file"):
+            return int(HTTPStatus.NOT_FOUND), b"", "application/octet-stream"
+        p = Path(str(av["local_path"])).resolve()
+        if vlt.avatars_root.resolve() not in p.parents or not p.is_file():
+            return int(HTTPStatus.NOT_FOUND), b"", "application/octet-stream"
+        return int(HTTPStatus.OK), p.read_bytes(), str(av.get("content_type") or "image/jpeg")
 
     def search_vault_messages(self, qs: Mapping[str, list[str]]) -> tuple[int, dict[str, Any]]:
         q = (qs.get("q", [""])[0] or qs.get("query", [""])[0] or "").strip()
@@ -3126,12 +3264,28 @@ class HostingManager:
             self._connect_jobs.pop(oldest_key, None)
 
     def list_accounts_payload(self, *, is_loopback_client: bool = True) -> dict[str, Any]:
-        """Return strictly safe account metadata, default alias, and active connect/verify job."""
+        """Return strictly safe account metadata, default alias, self avatar URLs, and active connect/verify job."""
         store = self._account_store()
+        try:
+            vlt = self._vault()
+            self_avs = {
+                av["account"].lower(): av
+                for av in vlt.list_avatars()
+                if av.get("entity_type") == "self" and av.get("has_file")
+            }
+        except Exception:
+            self_avs = {}
         accounts: list[dict[str, Any]] = []
         for prof in store.list_accounts():
             safe = _sanitize_account_dict(prof.safe_dict())
             if safe is not None:
+                av = self_avs.get(prof.alias.lower())
+                safe["has_avatar"] = bool(av)
+                safe["avatar_url"] = (
+                    self._avatar_api_url(prof.alias, "self", prof.alias, str(av.get("sha256") or ""))
+                    if av
+                    else ""
+                )
                 accounts.append(safe)
         return {
             "status": "ok",
@@ -3587,6 +3741,17 @@ class HostingManager:
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 return
 
+            def _drain_unread_body(self) -> None:
+                try:
+                    length = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    length = 0
+                if 0 < length <= 65536:
+                    try:
+                        self.rfile.read(length)
+                    except OSError:
+                        pass
+
             def _send_bytes(
                 self,
                 status: int,
@@ -3711,6 +3876,22 @@ class HostingManager:
                     qs = urllib.parse.parse_qs(parsed.query)
                     code, payload = manager.search_vault_messages(qs)
                     self._send_json(payload, status=code)
+                    return
+
+                if path == "/api/v1/vault/avatar":
+                    if not self._enforce_access(require_auth_if_intranet=True):
+                        return
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    code, raw_bytes, ctype = manager.get_vault_avatar_bytes(qs)
+                    if code != int(HTTPStatus.OK):
+                        self._send_json({"error": "Avatar not found."}, status=code)
+                        return
+                    self._send_bytes(
+                        HTTPStatus.OK,
+                        raw_bytes,
+                        ctype,
+                        extra_headers={"Cache-Control": "private, max-age=3600"},
+                    )
                     return
 
                 if path == "/api/v1/vault/sync/status":
@@ -3878,8 +4059,9 @@ class HostingManager:
                     self._send_json(res, status=status_code)
                     return
 
-                if path in ("/api/v1/auth/browser", "/api/v1/auth/open-remote-debugging"):
+                if path in ("/api/v1/auth/browser", "/api/v1/auth/open-remote-debugging", "/api/v1/auth/focus-browser"):
                     if not self._client_is_loopback():
+                        self._drain_unread_body()
                         self._send_json(
                             {"error": "Browser auth configuration endpoints are strictly restricted to local loopback requests."},
                             status=HTTPStatus.FORBIDDEN,
@@ -3894,10 +4076,18 @@ class HostingManager:
                                 str(body.get("browser") or "") or None,
                                 state_dir=manager.state_dir,
                             )
+                        elif path == "/api/v1/auth/focus-browser":
+                            res = bring_browser_window_to_front(
+                                str(body.get("browser") or "") or None,
+                                state_dir=manager.state_dir,
+                                delegated=True,
+                            )
                         else:
                             res = open_remote_debugging_setup(
                                 str(body.get("browser") or "") or None,
                                 state_dir=manager.state_dir,
+                                force_open=bool(body.get("force_open", False)),
+                                delegated=True,
                             )
                         self._send_json(res)
                     except ValueError as exc:

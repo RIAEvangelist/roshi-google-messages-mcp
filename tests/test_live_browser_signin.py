@@ -439,3 +439,185 @@ def test_desktop_app_never_false_matches_google_messages_pwa_or_passes_user_data
             assert "--no-proxy-server" not in cmd
     finally:
         mgr.stop()
+
+
+def test_cdp_403_and_offline_auto_open_remote_debugging_and_delegate_from_exebox(tmp_path: Path) -> None:
+    """On Chrome 144+ 403 Forbidden or offline CDP, client._open_session auto-opens remote debugging (delegating from exebox)."""
+    state_dir = tmp_path / "state"
+    store = auth.AccountStore(state_dir=state_dir)
+    pol = policy.PrivacyPolicy(path=state_dir / "privacy_policy.json")
+    vlt = vault.MessagesVault(vault_dir=tmp_path / "vault", policy=pol)
+    prof = store.upsert_account(
+        auth.AccountProfile(
+            alias="roshi",
+            mode="web",
+            extra={"browser": "chrome", "auth_source": "live_browser_cdp"},
+        )
+    )
+    cli_obj = client.GoogleMessagesClient(store=store, policy=pol, vault=vlt)
+
+    fake_guide = {
+        "status": "opened_setup_page",
+        "browser": "chrome",
+        "browser_name": "Google Chrome",
+        "inspect_url": "chrome://inspect/#remote-debugging",
+        "opened_in_browser": True,
+        "instructions": [],
+    }
+    fake_live_cdp = {
+        "browser_id": "chrome",
+        "port": 9222,
+        "ws_url": "ws://127.0.0.1:9222/devtools/browser/test-id",
+        "source": "devtools_active_port",
+    }
+
+    # 1. Chrome rejects CDP attach with 403 Forbidden -> brings browser to front, then auto-opens remote debugging with force_open=True
+    fake_pw = mock.MagicMock()
+    fake_pw.chromium.connect_over_cdp.side_effect = RuntimeError("BrowserType.connect_over_cdp: WebSocket error: 403 Forbidden")
+    with (
+        mock.patch.object(client, "detect_live_browser_cdp", return_value=fake_live_cdp),
+        mock.patch.object(client, "bring_browser_window_to_front", return_value={"focused": True}) as mock_focus,
+        mock.patch.object(client, "open_remote_debugging_setup", return_value=fake_guide) as mock_open_rd,
+    ):
+        with pytest.raises(PermissionError, match="403 Forbidden"):
+            with cli_obj._open_session(fake_pw, prof):
+                pass
+        mock_focus.assert_called_once()
+        mock_open_rd.assert_called_once_with("chrome", state_dir=state_dir, force_open=True)
+
+    # 2. Live CDP offline -> auto-opens remote debugging with force_open=True
+    with (
+        mock.patch.object(client, "detect_live_browser_cdp", return_value=None),
+        mock.patch.object(client, "_wake_live_browser_for_cdp", return_value=None),
+        mock.patch.object(client, "open_remote_debugging_setup", return_value=fake_guide) as mock_open_rd2,
+    ):
+        with pytest.raises(PermissionError, match="Automatically opened chrome://inspect/#remote-debugging"):
+            with cli_obj._open_session(fake_pw, prof):
+                pass
+        mock_open_rd2.assert_called_once_with("chrome", state_dir=state_dir, force_open=True)
+
+    # 3. force_open=True opens chrome://inspect/#remote-debugging even when DevToolsActivePort is already listening,
+    #    and delegates over loopback when running inside an isolated exebox-* desktop.
+    fake_browser = {"id": "chrome", "name": "Google Chrome", "is_chromium": True}
+    with (
+        mock.patch.object(auth, "resolve_browser_choice", return_value=fake_browser),
+        mock.patch.object(auth, "detect_live_browser_cdp", return_value=fake_live_cdp),
+        mock.patch.object(auth, "_is_isolated_desktop", return_value=True),
+        mock.patch.object(
+            auth,
+            "_post_loopback_auth_endpoint",
+            return_value={**fake_guide, "delegated_via_loopback": True},
+        ) as mock_delegate,
+    ):
+        res = auth.open_remote_debugging_setup("chrome", state_dir=state_dir, force_open=True)
+        assert res["delegated_via_loopback"] is True
+        assert res["opened_in_browser"] is True
+        mock_delegate.assert_called_once_with(
+            "/api/v1/auth/open-remote-debugging",
+            {"browser": "chrome", "force_open": True},
+            state_dir=state_dir,
+        )
+
+
+def test_avatar_cache_24h_throttle_sha256_dedupe_and_http_serving(tmp_path: Path) -> None:
+    """Avatars are fetched once per person/self, throttled to <= 1 check per 24h on interaction, and served with privacy enforcement."""
+    state_dir = tmp_path / "state"
+    vault_dir = tmp_path / "vault"
+    store = auth.AccountStore(state_dir=state_dir)
+    store.upsert_account(auth.AccountProfile(alias="roshi", mode="web", email="roshi@example.com"), make_default=True)
+
+    pol = policy.PrivacyPolicy(path=state_dir / "privacy_policy.json")
+    vlt = vault.MessagesVault(vault_dir=vault_dir, policy=pol)
+
+    t0 = 1_730_000_000_000
+    png_v1 = b"\x89PNG\r\n\x1a\nfake-avatar-v1"
+    png_v2 = b"\x89PNG\r\n\x1a\nfake-avatar-v2-updated"
+
+    # Never checked -> needs check
+    assert vlt.needs_avatar_check("roshi", "self", "roshi", now_ms=t0) is True
+    assert vlt.needs_avatar_check("roshi", "conversation", "conv_aaron", now_ms=t0) is True
+
+    # First save writes file and sets 24h throttle
+    s1 = vlt.save_avatar(
+        "roshi",
+        "self",
+        "roshi",
+        display_name="roshi@example.com",
+        source_url="https://lh3.googleusercontent.com/a/roshi",
+        content_type="image/png",
+        data=png_v1,
+        now_ms=t0,
+    )
+    assert s1["has_file"] is True
+    assert s1["changed"] is True
+    path_v1 = Path(s1["local_path"])
+    assert path_v1.is_file()
+
+    # Within 24h -> MUST NOT re-check
+    assert vlt.needs_avatar_check("roshi", "self", "roshi", now_ms=t0 + 60_000) is False
+    assert vlt.needs_avatar_check("roshi", "self", "roshi", now_ms=t0 + vault.AVATAR_REFRESH_TTL_MS - 1) is False
+
+    # Touching a person with no photo also suppresses checks for 24h
+    vlt.touch_avatar_checked("roshi", "conversation", "conv_no_photo", display_name="No Photo", now_ms=t0)
+    assert vlt.needs_avatar_check("roshi", "conversation", "conv_no_photo", now_ms=t0 + 3600_000) is False
+
+    # After 24h -> eligible for periodic check on next interaction
+    t_next_day = t0 + vault.AVATAR_REFRESH_TTL_MS + 1000
+    assert vlt.needs_avatar_check("roshi", "self", "roshi", now_ms=t_next_day) is True
+
+    # Same image bytes -> changed=False, file preserved
+    s_same = vlt.save_avatar("roshi", "self", "roshi", content_type="image/png", data=png_v1, now_ms=t_next_day)
+    assert s_same["changed"] is False
+    assert Path(s_same["local_path"]) == path_v1
+
+    # Updated image bytes -> changed=True, new file written & old file cleaned up
+    t_day3 = t_next_day + vault.AVATAR_REFRESH_TTL_MS + 1000
+    s_new = vlt.save_avatar("roshi", "self", "roshi", content_type="image/png", data=png_v2, now_ms=t_day3)
+    assert s_new["changed"] is True
+    assert Path(s_new["local_path"]).is_file()
+    assert Path(s_new["local_path"]).read_bytes() == png_v2
+    assert not path_v1.exists()
+
+    # Save responder avatar and verify HTTP serving + anti-oracle ignore enforcement
+    vlt.upsert_conversation(
+        "roshi",
+        {"conversation_id": "conv_aaron", "display_name": "Aaron", "snippet": "Hey!"},
+    )
+    vlt.save_avatar("roshi", "conversation", "conv_aaron", display_name="Aaron", content_type="image/png", data=png_v1, now_ms=t0)
+
+    mgr = hosting.HostingManager(state_dir=state_dir, vault_dir=vault_dir)
+    with mock.patch.object(hosting, "register_async"):
+        mgr.start(port=0, bind_host="127.0.0.1")
+        try:
+            port = mgr.bound_port
+            assert port and port > 0
+
+            # Account payload carries self avatar_url
+            code, body, _ = _http_call(port, "/api/v1/accounts")
+            assert code == 200
+            accts = json.loads(body)["accounts"]
+            assert accts[0]["has_avatar"] is True
+            assert "/api/v1/vault/avatar?" in accts[0]["avatar_url"]
+
+            # Conversation payload carries responder avatar_url
+            code, body, _ = _http_call(port, "/api/v1/vault/conversations")
+            assert code == 200
+            convs = json.loads(body)["conversations"]
+            assert convs[0]["has_avatar"] is True
+            av_url = convs[0]["avatar_url"]
+            assert av_url.startswith("/api/v1/vault/avatar?")
+
+            # Serving responder avatar returns exact image bytes
+            req = urllib.request.Request(f"http://127.0.0.1:{port}{av_url}", method="GET")
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=3.0) as resp:
+                assert resp.status == 200
+                assert resp.headers.get("Content-Type") == "image/png"
+                assert resp.read() == png_v1
+
+            # Ignored conversation returns 404 anti-oracle
+            pol.add_ignore("conversations", "conv_aaron")
+            code, _, _ = _http_call(port, av_url)
+            assert code == 404
+        finally:
+            mgr.stop()

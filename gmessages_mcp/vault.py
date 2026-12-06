@@ -25,6 +25,7 @@ import mimetypes
 import os
 import re
 import sqlite3
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from pathlib import Path
@@ -35,6 +36,8 @@ from .policy import PrivacyPolicy, normalize_phone_digits
 DEFAULT_VAULT_DIR = Path(
     os.environ.get("ROSHI_GMESSAGES_VAULT_DIR") or (Path.home() / "RoshiGoogleMessages")
 )
+AVATAR_REFRESH_TTL_MS = 24 * 60 * 60 * 1000  # Check for avatar changes at most once per 24 hours per person
+MAX_AVATAR_BYTES = 2 * 1024 * 1024  # 2 MB cap per cached avatar image
 
 _RELATIVE_RX = re.compile(r"^(\d+(?:\.\d+)?)\s*([smhdw])$", re.IGNORECASE)
 _DATE_ONLY_RX = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -164,6 +167,8 @@ class MessagesVault:
         self.db_path = self.vault_dir / "vault.db"
         self.media_root = self.vault_dir / "media"
         self.media_root.mkdir(parents=True, exist_ok=True)
+        self.avatars_root = self.vault_dir / "avatars"
+        self.avatars_root.mkdir(parents=True, exist_ok=True)
         self.policy = policy or PrivacyPolicy()
         self._init_db()
 
@@ -260,6 +265,23 @@ class MessagesVault:
                     size_bytes INTEGER DEFAULT 0,
                     downloaded_at TEXT DEFAULT ''
                 );
+
+                CREATE TABLE IF NOT EXISTS avatars (
+                    avatar_key TEXT PRIMARY KEY,
+                    account TEXT NOT NULL,
+                    entity_type TEXT NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    display_name TEXT DEFAULT '',
+                    source_url TEXT DEFAULT '',
+                    local_path TEXT DEFAULT '',
+                    content_type TEXT DEFAULT '',
+                    sha256 TEXT DEFAULT '',
+                    size_bytes INTEGER DEFAULT 0,
+                    last_checked_ms INTEGER DEFAULT 0,
+                    updated_at TEXT DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_avatars_acct_type
+                    ON avatars(account, entity_type);
 
                 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
                     message_key UNINDEXED,
@@ -611,6 +633,209 @@ class MessagesVault:
             return dict(row) if row else None
 
     # ------------------------------------------------------------------
+    # Local SHA-256 Avatar Cache (Interaction-Gated, <= 1 Check / 24h)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def make_avatar_key(account: str, entity_type: str, entity_id: str) -> str:
+        acct = (account or "default").strip().lower()
+        etype = (entity_type or "conversation").strip().lower()
+        eid = (entity_id or "").strip().lower()
+        return f"{acct}::{etype}::{eid}"
+
+    def needs_avatar_check(
+        self,
+        account: str,
+        entity_type: str,
+        entity_id: str,
+        *,
+        ttl_ms: int = AVATAR_REFRESH_TTL_MS,
+        now_ms: int | None = None,
+    ) -> bool:
+        """Return True only if this person/account has never been checked or >= 24h have elapsed."""
+        if not (entity_id or "").strip():
+            return False
+        akey = self.make_avatar_key(account, entity_type, entity_id)
+        cur_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT last_checked_ms, local_path FROM avatars WHERE avatar_key = ?",
+                (akey,),
+            ).fetchone()
+        if row is None:
+            return True
+        last_checked = int(row["last_checked_ms"] or 0)
+        if last_checked <= 0:
+            return True
+        lp = str(row["local_path"] or "")
+        if lp and not Path(lp).is_file():
+            return True
+        return (cur_ms - last_checked) >= int(ttl_ms)
+
+    def save_avatar(
+        self,
+        account: str,
+        entity_type: str,
+        entity_id: str,
+        *,
+        display_name: str = "",
+        source_url: str = "",
+        content_type: str = "image/jpeg",
+        data: bytes | None = None,
+        now_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Save or refresh a local SHA-256 avatar file and stamp `last_checked_ms` (24h throttle)."""
+        akey = self.make_avatar_key(account, entity_type, entity_id)
+        cur_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        stamp = now_iso()
+
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM avatars WHERE avatar_key = ?",
+                (akey,),
+            ).fetchone()
+
+            local_path = str(existing["local_path"] or "") if existing else ""
+            digest = str(existing["sha256"] or "") if existing else ""
+            size_bytes = int(existing["size_bytes"] or 0) if existing else 0
+            ct_clean = (
+                content_type or (str(existing["content_type"]) if existing else "image/jpeg")
+            ).split(";")[0].strip().lower()
+            if not ct_clean.startswith("image/"):
+                ct_clean = "image/jpeg"
+
+            changed = False
+            if data is not None and 0 < len(data) <= MAX_AVATAR_BYTES:
+                new_digest = sha256_bytes(data)
+                if new_digest != digest or not local_path or not Path(local_path).is_file():
+                    ext_map = {
+                        "image/png": ".png",
+                        "image/webp": ".webp",
+                        "image/gif": ".gif",
+                        "image/svg+xml": ".svg",
+                        "image/jpeg": ".jpg",
+                        "image/jpg": ".jpg",
+                    }
+                    ext = ext_map.get(ct_clean, ".jpg")
+                    safe_acct = re.sub(r"[^A-Za-z0-9._-]+", "_", (account or "default").strip()).strip("_") or "default"
+                    safe_eid = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{entity_type}_{entity_id}").strip("_") or "avatar"
+                    if len(safe_eid) > 48:
+                        safe_eid = safe_eid[:48]
+                    dest_dir = self.avatars_root / safe_acct
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    dest = dest_dir / f"{safe_eid}_{new_digest[:12]}{ext}"
+                    tmp = dest.with_name(dest.name + ".part")
+                    tmp.write_bytes(data)
+                    os.replace(tmp, dest)
+                    if local_path and local_path != str(dest):
+                        try:
+                            old_p = Path(local_path)
+                            if old_p.is_file() and self.avatars_root.resolve() in old_p.resolve().parents:
+                                old_p.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    local_path = str(dest)
+                    digest = new_digest
+                    size_bytes = len(data)
+                    changed = True
+
+            conn.execute(
+                """
+                INSERT INTO avatars (
+                    avatar_key, account, entity_type, entity_id, display_name,
+                    source_url, local_path, content_type, sha256, size_bytes,
+                    last_checked_ms, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(avatar_key) DO UPDATE SET
+                    display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE avatars.display_name END,
+                    source_url = CASE WHEN excluded.source_url != '' THEN excluded.source_url ELSE avatars.source_url END,
+                    local_path = excluded.local_path,
+                    content_type = excluded.content_type,
+                    sha256 = excluded.sha256,
+                    size_bytes = excluded.size_bytes,
+                    last_checked_ms = excluded.last_checked_ms,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    akey,
+                    account,
+                    entity_type.strip().lower(),
+                    entity_id.strip(),
+                    display_name or (str(existing["display_name"]) if existing else ""),
+                    source_url or (str(existing["source_url"]) if existing else ""),
+                    local_path,
+                    ct_clean,
+                    digest,
+                    size_bytes,
+                    cur_ms,
+                    stamp,
+                ),
+            )
+
+        return {
+            "avatar_key": akey,
+            "account": account,
+            "entity_type": entity_type.strip().lower(),
+            "entity_id": entity_id.strip(),
+            "local_path": local_path,
+            "content_type": ct_clean,
+            "sha256": digest,
+            "size_bytes": size_bytes,
+            "has_file": bool(local_path and Path(local_path).is_file()),
+            "changed": changed,
+            "last_checked_ms": cur_ms,
+            "updated_at": stamp,
+        }
+
+    def touch_avatar_checked(
+        self,
+        account: str,
+        entity_type: str,
+        entity_id: str,
+        *,
+        display_name: str = "",
+        now_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Record that we checked this person's avatar today (even if they only have initials / no photo)."""
+        return self.save_avatar(
+            account,
+            entity_type,
+            entity_id,
+            display_name=display_name,
+            data=None,
+            now_ms=now_ms,
+        )
+
+    def get_avatar(
+        self, account: str, entity_type: str, entity_id: str
+    ) -> dict[str, Any] | None:
+        akey = self.make_avatar_key(account, entity_type, entity_id)
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM avatars WHERE avatar_key = ?", (akey,)).fetchone()
+        if row is None:
+            return None
+        d = dict(row)
+        lp = str(d.get("local_path") or "")
+        d["has_file"] = bool(lp and Path(lp).is_file())
+        return d
+
+    def list_avatars(self, *, account: str | None = None) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if account:
+                rows = conn.execute(
+                    "SELECT * FROM avatars WHERE account = ?", (account,)
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM avatars").fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            lp = str(d.get("local_path") or "")
+            d["has_file"] = bool(lp and Path(lp).is_file())
+            out.append(d)
+        return out
+
+    # ------------------------------------------------------------------
     # Queries (Privacy-Enforced & Anti-Oracle)
     # ------------------------------------------------------------------
 
@@ -723,6 +948,11 @@ class MessagesVault:
 
         q = (search or "").strip().lower()
         q_digits = normalize_phone_digits(q)
+        avatar_index = {
+            av["avatar_key"]: av
+            for av in self.list_avatars(account=account)
+            if av.get("has_file")
+        }
         out: list[dict[str, Any]] = []
         for r in rows:
             conv = self._row_to_conversation(r)
@@ -748,6 +978,8 @@ class MessagesVault:
                 if q not in hay and not digit_match:
                     continue
 
+            av_key = self.make_avatar_key(conv["account"], "conversation", conv["conversation_id"])
+            av_rec = avatar_index.get(av_key)
             out.append(
                 {
                     **conv,
@@ -757,6 +989,8 @@ class MessagesVault:
                     "unread": is_unread,
                     "message_count": int(r["message_count"] or 0),
                     "local_attachment_count": int(r["local_attachment_count"] or 0),
+                    "has_avatar": bool(av_rec),
+                    "avatar_sha256": str(av_rec.get("sha256") or "") if av_rec else "",
                 }
             )
             if len(out) >= limit:
@@ -781,6 +1015,11 @@ class MessagesVault:
 
         q = (search or "").strip().lower()
         q_digits = normalize_phone_digits(q)
+        avatar_index = {
+            av["avatar_key"]: av
+            for av in self.list_avatars(account=account)
+            if av.get("has_file")
+        }
         out: list[dict[str, Any]] = []
         for r in rows:
             c = dict(r)

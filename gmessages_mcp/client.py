@@ -27,9 +27,11 @@ from .auth import (
     AccountStore,
     _sanitize_playwright_cookies,
     _wake_live_browser_for_cdp,
+    bring_browser_window_to_front,
     detect_adb_binary,
     detect_live_browser_cdp,
     detect_system_browser_channel,
+    open_remote_debugging_setup,
 )
 from .policy import PrivacyPolicy, normalize_phone_digits
 from .vault import (
@@ -130,12 +132,33 @@ class GoogleMessagesClient:
                     state_dir=self.store.state_dir,
                 )
             if live_cdp is None:
-                raise PermissionError(
-                    f"Google Messages account {profile.alias!r} is linked to your live {saved_browser} browser, "
-                    "but remote debugging is not active right now. Open your browser with remote debugging enabled "
-                    f"({CANONICAL_DASHBOARD_URL}) and retry."
+                guide = open_remote_debugging_setup(
+                    saved_browser,
+                    state_dir=self.store.state_dir,
+                    force_open=True,
                 )
-            cdp_browser = playwright.chromium.connect_over_cdp(str(live_cdp["ws_url"]), timeout=60_000)
+                raise PermissionError(
+                    f"Google Messages account {profile.alias!r} uses your live {guide['browser_name']} profile, "
+                    f"but remote debugging is not active. Automatically opened {guide['inspect_url']} in {guide['browser_name']} — "
+                    "check 'Allow remote debugging for this browser instance', then retry and click 'Allow' when prompted."
+                )
+            bring_browser_window_to_front(saved_browser, state_dir=self.store.state_dir)
+            try:
+                cdp_browser = playwright.chromium.connect_over_cdp(str(live_cdp["ws_url"]), timeout=60_000)
+            except Exception as exc:
+                err_low = str(exc).lower()
+                if any(tok in err_low for tok in ("403", "forbidden", "websocket", "refused", "timeout", "rejected")):
+                    guide = open_remote_debugging_setup(
+                        saved_browser,
+                        state_dir=self.store.state_dir,
+                        force_open=True,
+                    )
+                    raise PermissionError(
+                        f"{guide['browser_name']} rejected the live CDP attach (Chrome 144+ returned 403 Forbidden / approval required). "
+                        f"Automatically opened {guide['inspect_url']} in {guide['browser_name']} — verify 'Allow remote debugging for this browser instance' "
+                        "is checked, then retry and click 'Allow' on Chrome's prompt."
+                    ) from exc
+                raise
             page = None
             context = None
             opened_temp_tab = False
@@ -258,6 +281,111 @@ class GoogleMessagesClient:
             )
         return {"account": profile.alias, "mode": profile.mode, "count": len(filtered), "conversations": filtered}
 
+    @staticmethod
+    def _fetch_avatar_bytes_in_page(page: Any, src_url: str) -> tuple[bytes, str] | None:
+        """Download an authenticated avatar image via the active browser tab (capped at 2 MB)."""
+        if not src_url:
+            return None
+        try:
+            res = page.evaluate(
+                """async (src) => {
+                    try {
+                        const resp = await fetch(src, { credentials: 'include' });
+                        if (!resp.ok) return null;
+                        const ct = (resp.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
+                        if (!ct.startsWith('image/')) return null;
+                        const buf = await resp.arrayBuffer();
+                        if (!buf.byteLength || buf.byteLength > 2 * 1024 * 1024) return null;
+                        const bytes = new Uint8Array(buf);
+                        let bin = '';
+                        for (let i = 0; i < bytes.length; i += 8192) {
+                            bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+                        }
+                        return { ct: ct, b64: btoa(bin) };
+                    } catch (_) {
+                        return null;
+                    }
+                }""",
+                src_url,
+            )
+            if isinstance(res, dict) and res.get("b64"):
+                return base64.b64decode(res["b64"]), str(res.get("ct") or "image/jpeg")
+        except Exception:
+            return None
+        return None
+
+    def _maybe_refresh_avatar(
+        self,
+        page: Any,
+        profile: AccountProfile,
+        entity_type: str,
+        entity_id: str,
+        *,
+        display_name: str = "",
+        src_url: str = "",
+    ) -> None:
+        """Fetch and cache an avatar ONLY if never checked or >= 24h elapsed (interaction-gated)."""
+        if not self.vault.needs_avatar_check(profile.alias, entity_type, entity_id):
+            return
+        if src_url:
+            fetched = self._fetch_avatar_bytes_in_page(page, src_url)
+            if fetched is not None:
+                blob, ct = fetched
+                self.vault.save_avatar(
+                    profile.alias,
+                    entity_type,
+                    entity_id,
+                    display_name=display_name,
+                    source_url=src_url,
+                    content_type=ct,
+                    data=blob,
+                )
+                return
+        self.vault.touch_avatar_checked(
+            profile.alias,
+            entity_type,
+            entity_id,
+            display_name=display_name,
+        )
+
+    def _maybe_refresh_self_avatar(self, page: Any, profile: AccountProfile) -> None:
+        """Pull the user's own Google Account avatar at most once per 24h whenever using the account."""
+        if not self.vault.needs_avatar_check(profile.alias, "self", profile.alias):
+            return
+        src_url = ""
+        try:
+            src_url = str(
+                page.evaluate(
+                    """() => {
+                        const sels = [
+                            'a[aria-label*="Google Account"] img[src]',
+                            'button[aria-label*="Google Account"] img[src]',
+                            'a[aria-label*="@"] img[src]',
+                            'button[aria-label*="@"] img[src]',
+                            'header img[src*="googleusercontent.com"]',
+                            'img[src*="googleusercontent.com/ogw/"]',
+                            'img[src*="googleusercontent.com/a/"]'
+                        ];
+                        for (const s of sels) {
+                            const el = document.querySelector(s);
+                            if (el && el.getAttribute('src')) return el.getAttribute('src');
+                        }
+                        return '';
+                    }"""
+                )
+                or ""
+            ).strip()
+        except Exception:
+            src_url = ""
+        self._maybe_refresh_avatar(
+            page,
+            profile,
+            "self",
+            profile.alias,
+            display_name=profile.email or profile.alias,
+            src_url=src_url,
+        )
+
     def _scrape_conversations_from_page(
         self, page: Any, profile: AccountProfile, *, limit: int = 80
     ) -> list[dict[str, Any]]:
@@ -275,6 +403,7 @@ class GoogleMessagesClient:
         except Exception:
             pass
         page.wait_for_timeout(900)
+        self._maybe_refresh_self_avatar(page, profile)
 
         items = page.evaluate(
             """(maxItems) => {
@@ -305,12 +434,17 @@ class GoogleMessagesClient:
                         || (el.className && String(el.className).includes('unread'))
                     );
                     const isGroup = displayName.includes(',') || Boolean(el.querySelector('[data-e2e-group-avatar]'));
+                    const avImg = el.querySelector(
+                        'mws-avatar img[src], mw-avatar img[src], [data-e2e-avatar] img[src], img[src*="googleusercontent.com"], img[src*="messages.google.com"], img[src^="blob:"]'
+                    );
+                    const avatarSrc = (avImg && avImg.getAttribute('src')) || '';
                     out.push({
                         conversation_id: cid,
                         display_name: displayName,
                         snippet: snippet,
                         unread_count: unread ? 1 : 0,
                         is_group: isGroup,
+                        avatar_src: avatarSrc,
                     });
                     if (out.length >= maxItems) break;
                 }
@@ -321,13 +455,24 @@ class GoogleMessagesClient:
         now_ms = int(time.time() * 1000)
         convs: list[dict[str, Any]] = []
         for idx, item in enumerate(items or []):
-            name = str(item.get("display_name") or item["conversation_id"])
+            cid = str(item["conversation_id"])
+            name = str(item.get("display_name") or cid)
             phones = []
             if re.search(r"\d{7,}", re.sub(r"\D", "", name)):
                 phones.append(format_e164_best_effort(name))
+            av_src = str(item.get("avatar_src") or "").strip()
+            if av_src:
+                self._maybe_refresh_avatar(
+                    page,
+                    profile,
+                    "conversation",
+                    cid,
+                    display_name=name,
+                    src_url=av_src,
+                )
             convs.append(
                 {
-                    "conversation_id": str(item["conversation_id"]),
+                    "conversation_id": cid,
                     "display_name": name,
                     "snippet": str(item.get("snippet") or ""),
                     "unread_count": int(item.get("unread_count") or 0),
@@ -367,6 +512,41 @@ class GoogleMessagesClient:
         except Exception:
             pass
         page.wait_for_timeout(700)
+        self._maybe_refresh_self_avatar(page, profile)
+
+        # Interaction-gated responder avatar refresh (at most once per 24h per person)
+        if self.vault.needs_avatar_check(profile.alias, "conversation", conversation_id):
+            try:
+                conv_av_src = str(
+                    page.evaluate(
+                        """() => {
+                            const sels = [
+                                'mws-header mws-avatar img[src]',
+                                'mws-header mw-avatar img[src]',
+                                'mws-conversation-header img[src]',
+                                'mws-message-wrapper:not([is-outgoing="true"]) mws-avatar img[src]',
+                                'mws-message-wrapper:not([is-outgoing="true"]) mw-avatar img[src]',
+                                'mws-message-wrapper:not([is-outgoing="true"]) img[src*="googleusercontent.com/a/"]'
+                            ];
+                            for (const s of sels) {
+                                const el = document.querySelector(s);
+                                if (el && el.getAttribute('src')) return el.getAttribute('src');
+                            }
+                            return '';
+                        }"""
+                    )
+                    or ""
+                ).strip()
+            except Exception:
+                conv_av_src = ""
+            self._maybe_refresh_avatar(
+                page,
+                profile,
+                "conversation",
+                conversation_id,
+                display_name=conversation_name,
+                src_url=conv_av_src,
+            )
 
         raw_items = page.evaluate(
             """async (args) => {
@@ -389,6 +569,8 @@ class GoogleMessagesClient:
                     }
                     const senderEl = el.querySelector('[data-e2e-sender-name], .sender-name, .sender');
                     const senderName = (senderEl && senderEl.innerText.trim()) || (isOutgoing ? 'Me' : '');
+                    const senderAvEl = !isOutgoing ? el.querySelector('mws-avatar img[src], mw-avatar img[src], img[src*="googleusercontent.com/a/"]') : null;
+                    const senderAvatarSrc = (senderAvEl && senderAvEl.getAttribute('src')) || '';
                     const timeEl = el.querySelector('[data-e2e-message-timestamp], .timestamp, time, mws-relative-timestamp');
                     const tsStr = (timeEl && (timeEl.getAttribute('datetime') || timeEl.getAttribute('aria-label') || timeEl.innerText.trim())) || '';
                     const aria = el.getAttribute('aria-label') || '';
@@ -436,6 +618,7 @@ class GoogleMessagesClient:
                         message_id: mid,
                         is_outgoing: isOutgoing,
                         sender_name: senderName,
+                        sender_avatar_src: senderAvatarSrc,
                         text: text,
                         timestamp_str: tsStr,
                         is_rcs: isRcs,
@@ -493,6 +676,17 @@ class GoogleMessagesClient:
 
             proto = "RCS" if item.get("is_rcs") else ("MMS" if atts_clean else "SMS")
             is_out = bool(item.get("is_outgoing", False))
+            sender_label = "Me" if is_out else (item.get("sender_name") or conversation_name)
+            sender_av_src = str(item.get("sender_avatar_src") or "").strip()
+            if not is_out and sender_av_src and sender_label:
+                self._maybe_refresh_avatar(
+                    page,
+                    profile,
+                    "contact",
+                    sender_label,
+                    display_name=sender_label,
+                    src_url=sender_av_src,
+                )
             messages.append(
                 {
                     "account": profile.alias,
@@ -500,7 +694,7 @@ class GoogleMessagesClient:
                     "conversation_id": conversation_id,
                     "conversation_name": conversation_name,
                     "message_id": mid,
-                    "sender_name": "Me" if is_out else (item.get("sender_name") or conversation_name),
+                    "sender_name": sender_label,
                     "sender_phone": "",
                     "is_outgoing": is_out,
                     "protocol": proto,
@@ -953,10 +1147,12 @@ class GoogleMessagesClient:
                     page.goto(self._web_url(profile, conversation_id), wait_until="domcontentloaded", timeout=40_000)
                     page.wait_for_timeout(3500)
                     self._ensure_active_session(page)
+                    self._maybe_refresh_self_avatar(page, profile)
                 else:
                     page.goto(self._web_url(profile, "new"), wait_until="domcontentloaded", timeout=40_000)
                     page.wait_for_timeout(3500)
                     self._ensure_active_session(page)
+                    self._maybe_refresh_self_avatar(page, profile)
                     to_input = page.locator(
                         'input[placeholder*="name, phone"], input[aria-label*="Type a name"], mws-contact-selector-button input, input[type="text"]'
                     ).first

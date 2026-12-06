@@ -17,6 +17,7 @@ SECURITY CONTRACT:
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import datetime as dt
 import json
@@ -28,6 +29,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import webbrowser
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -478,32 +481,192 @@ def get_remote_debugging_url(browser_id: str) -> str:
     return "chrome://inspect/#remote-debugging"
 
 
+def _resolve_active_dashboard_port(state_dir: Path | str | None = None) -> int:
+    """Read configured local dashboard port from `<state_dir>/hosting.json` (default 8789)."""
+    sdir = _resolve_prefs_state_dir(state_dir)
+    cfg_path = sdir / "hosting.json"
+    if cfg_path.is_file():
+        try:
+            raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw.get("port"):
+                p = int(raw["port"])
+                if 1 <= p <= 65535:
+                    return p
+        except Exception:
+            pass
+    return 8789
+
+
+def _post_loopback_auth_endpoint(
+    path: str,
+    payload: dict[str, Any],
+    *,
+    state_dir: Path | str | None = None,
+    timeout: float = 3.0,
+) -> dict[str, Any] | None:
+    """Delegate a GUI browser action to the Default-desktop local daemon when invoked from an isolated desktop."""
+    port = _resolve_active_dashboard_port(state_dir)
+    url = f"http://127.0.0.1:{port}{path}"
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            parsed = json.loads(raw) if raw.strip() else {}
+            if isinstance(parsed, dict):
+                parsed["delegated_via_loopback"] = True
+                return parsed
+    except Exception:
+        return None
+    return None
+
+
+def _is_isolated_desktop() -> bool:
+    """Return True if the current process runs inside an isolated Windows desktop (e.g., `exebox-*`)."""
+    try:
+        from .desktop_app import get_desktop_session_info
+
+        return not bool(get_desktop_session_info().get("is_interactive_default", True))
+    except Exception:
+        return False
+
+
+def bring_browser_window_to_front(
+    browser_id: str | None = None,
+    *,
+    state_dir: Path | str | None = None,
+    delegated: bool = False,
+) -> dict[str, Any]:
+    """Gently surface the user's running browser window so Chrome 144+'s 'Allow remote debugging?' prompt is visible."""
+    bid = (browser_id or "chrome").strip().lower() or "chrome"
+    if not delegated and _is_isolated_desktop():
+        delegated_res = _post_loopback_auth_endpoint(
+            "/api/v1/auth/focus-browser",
+            {"browser": bid},
+            state_dir=state_dir,
+        )
+        if delegated_res is not None:
+            return delegated_res
+        return {"focused": False, "browser": bid, "reason": "isolated_desktop_daemon_offline"}
+
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            markers_map = {
+                "chrome": ("google chrome", " - chrome"),
+                "msedge": ("microsoft edge", " - edge"),
+                "brave": ("brave",),
+                "vivaldi": ("vivaldi",),
+                "opera": ("opera",),
+                "chromium": ("chromium",),
+            }
+            markers = markers_map.get(bid, ("google chrome", "chrome"))
+            matched_hwnds: list[int] = []
+
+            @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+            def _enum_cb(hwnd: int, _lparam: int) -> bool:
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                length = user32.GetWindowTextLengthW(hwnd)
+                if length <= 0:
+                    return True
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                title = (buf.value or "").lower()
+                if any(m in title for m in markers):
+                    matched_hwnds.append(hwnd)
+                return True
+
+            user32.EnumWindows(_enum_cb, 0)
+            if matched_hwnds:
+                hwnd = matched_hwnds[0]
+                if user32.IsIconic(hwnd):
+                    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                user32.SetForegroundWindow(hwnd)
+                return {"focused": True, "browser": bid, "hwnd": int(hwnd)}
+        except Exception:
+            pass
+    elif sys.platform == "darwin":
+        app_map = {
+            "chrome": "Google Chrome",
+            "msedge": "Microsoft Edge",
+            "brave": "Brave Browser",
+            "vivaldi": "Vivaldi",
+            "opera": "Opera",
+            "chromium": "Chromium",
+        }
+        app_name = app_map.get(bid)
+        if app_name:
+            try:
+                subprocess.Popen(
+                    ["osascript", "-e", f'tell application "{app_name}" to activate'],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return {"focused": True, "browser": bid}
+            except OSError:
+                pass
+    return {"focused": False, "browser": bid}
+
+
 def open_remote_debugging_setup(
     browser: str | None = None,
     *,
     state_dir: Path | str | None = None,
+    force_open: bool = False,
+    delegated: bool = False,
 ) -> dict[str, Any]:
-    """Open the browser's built-in remote debugging settings page so the user can toggle 1-click live sign-in."""
+    """Open the browser's built-in remote debugging settings page so the user can toggle/verify 1-click live sign-in.
+
+    When invoked from an isolated Windows desktop (`exebox-*`) and `delegated=False`, delegates via
+    loopback HTTP (`POST /api/v1/auth/open-remote-debugging`) to the Default-desktop daemon so the
+    `chrome://inspect/#remote-debugging` (or `edge://`) tab actually pops open on the user's real desktop.
+    Set `force_open=True` after a `403 Forbidden` CDP rejection so the pane opens even if `DevToolsActivePort`
+    is currently listening.
+    """
     chosen = resolve_browser_choice(browser, state_dir=state_dir, require_chromium=True)
     bid = str(chosen.get("id") or "chrome")
     bname = str(chosen.get("name") or "Google Chrome")
     inspect_url = get_remote_debugging_url(bid)
     already_ready = bool(detect_live_browser_cdp(bid))
     opened = False
-    if not already_ready:
+    delegated_via_loopback = False
+
+    if force_open or not already_ready:
+        if not delegated and _is_isolated_desktop():
+            delegated_res = _post_loopback_auth_endpoint(
+                "/api/v1/auth/open-remote-debugging",
+                {"browser": bid, "force_open": bool(force_open)},
+                state_dir=state_dir,
+            )
+            if delegated_res is not None:
+                return delegated_res
         open_res = open_url_in_browser(inspect_url, browser=bid, state_dir=state_dir)
         opened = bool(open_res.get("opened"))
+        if opened:
+            bring_browser_window_to_front(bid, state_dir=state_dir, delegated=delegated)
+
     return {
-        "status": "already_ready" if already_ready else "opened_setup_page",
+        "status": "opened_setup_page" if opened else ("already_ready" if already_ready else "setup_required"),
         "live_attach_ready": already_ready,
         "opened_in_browser": opened,
+        "delegated_via_loopback": delegated_via_loopback,
         "browser": bid,
         "browser_name": bname,
         "inspect_url": inspect_url,
         "instructions": [
-            f"1. In the {bname} tab that just opened ({inspect_url}), check 'Allow remote debugging for this browser instance'.",
-            f"2. Return to Roshi's Google Messages dashboard (or ask your AI assistant to proceed) — it detects {bname} automatically.",
-            f"3. Click 'Pair in Live {bname}' and click 'Allow' when {bname} prompts; messages.google.com/web opens directly in your already signed-in browser.",
+            f"1. In the {bname} tab that just opened ({inspect_url}), verify 'Allow remote debugging for this browser instance' is checked.",
+            f"2. Return to Roshi's Google Messages dashboard ({CANONICAL_DASHBOARD_URL}) or ask your AI assistant to retry.",
+            f"3. When {bname} prompts 'Allow remote debugging?', click 'Allow' so messages.google.com/web attaches directly inside your signed-in browser.",
         ],
     }
 
@@ -1244,6 +1407,7 @@ def _poll_google_messages_session(
     """Wait until `messages.google.com/web/conversations` renders live threads, then capture cookies, email, & pairing telemetry."""
     captured_cookies: list[dict[str, Any]] = []
     detected_email = ""
+    self_avatar: dict[str, Any] | None = None
     paired = False
     saw_qr_screen = False
     saw_auth_screen = False
@@ -1349,6 +1513,46 @@ def _poll_google_messages_session(
                     detected_email = email_guess
             except Exception:
                 pass
+            try:
+                av_res = page.evaluate(
+                    """async () => {
+                        const sels = [
+                            'a[aria-label*="Google Account"] img[src]',
+                            'button[aria-label*="Google Account"] img[src]',
+                            'a[aria-label*="@"] img[src]',
+                            'button[aria-label*="@"] img[src]',
+                            'header img[src*="googleusercontent.com"]',
+                            'img[src*="googleusercontent.com/ogw/"]',
+                            'img[src*="googleusercontent.com/a/"]'
+                        ];
+                        let src = '';
+                        for (const s of sels) {
+                            const el = document.querySelector(s);
+                            if (el && el.getAttribute('src')) { src = el.getAttribute('src'); break; }
+                        }
+                        if (!src) return null;
+                        try {
+                            const resp = await fetch(src, { credentials: 'include' });
+                            if (!resp.ok) return { src: src, ct: '', b64: '' };
+                            const ct = (resp.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
+                            if (!ct.startsWith('image/')) return { src: src, ct: '', b64: '' };
+                            const buf = await resp.arrayBuffer();
+                            if (!buf.byteLength || buf.byteLength > 2 * 1024 * 1024) return { src: src, ct: '', b64: '' };
+                            const bytes = new Uint8Array(buf);
+                            let bin = '';
+                            for (let i = 0; i < bytes.length; i += 8192) {
+                                bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+                            }
+                            return { src: src, ct: ct, b64: btoa(bin) };
+                        } catch (_) {
+                            return { src: src, ct: '', b64: '' };
+                        }
+                    }"""
+                )
+                if isinstance(av_res, dict) and av_res.get("b64"):
+                    self_avatar = av_res
+            except Exception:
+                pass
             captured_cookies = context.cookies(
                 [
                     "https://messages.google.com",
@@ -1367,6 +1571,7 @@ def _poll_google_messages_session(
         "paired": paired,
         "cookies": captured_cookies,
         "detected_email": detected_email,
+        "self_avatar": self_avatar,
         "saw_qr_screen": saw_qr_screen,
         "saw_auth_screen": saw_auth_screen,
         "already_paired_in_browser": bool(paired and not saw_auth_screen and not saw_qr_screen),
@@ -1499,14 +1704,42 @@ def browser_login_google_messages(
     with _account_wizard_lock(acct_dir):
         with sync_playwright() as p:
             if live_cdp is not None:
+                bid_str = str(chosen_browser.get("id") or "chrome")
                 _emit(
                     "connecting_browser",
                     f"Connecting to your open {chosen_browser['name']} window (click 'Allow' if prompted)…",
                 )
-                cdp_browser = p.chromium.connect_over_cdp(
-                    str(live_cdp["ws_url"]),
-                    timeout=60_000,
-                )
+                bring_browser_window_to_front(bid_str, state_dir=store.state_dir)
+                try:
+                    cdp_browser = p.chromium.connect_over_cdp(
+                        str(live_cdp["ws_url"]),
+                        timeout=60_000,
+                    )
+                except Exception as exc:
+                    err_low = str(exc).lower()
+                    if any(tok in err_low for tok in ("403", "forbidden", "websocket", "refused", "timeout", "rejected")):
+                        setup_guide = open_remote_debugging_setup(
+                            bid_str,
+                            state_dir=store.state_dir,
+                            force_open=True,
+                        )
+                        return {
+                            "status": "needs_remote_debugging_toggle",
+                            "reason": "cdp_attach_rejected",
+                            "mode": mode,
+                            "pairing_method": "fi" if mode == "fi" else pairing_method,
+                            "browser": setup_guide["browser"],
+                            "browser_name": setup_guide["browser_name"],
+                            "inspect_url": setup_guide["inspect_url"],
+                            "opened_in_browser": setup_guide["opened_in_browser"],
+                            "instructions": setup_guide["instructions"],
+                            "message": (
+                                f"{setup_guide['browser_name']} rejected the live CDP attach (Chrome 144+ requires clicking 'Allow' "
+                                f"and having remote debugging enabled). Automatically opened {setup_guide['inspect_url']} — "
+                                "verify 'Allow remote debugging for this browser instance' is checked, then retry and click 'Allow' when prompted."
+                            ),
+                        }
+                    raise
                 page = None
                 context = None
                 opened_temp_tab = False
@@ -1653,6 +1886,26 @@ def browser_login_google_messages(
     )
     if captured_cookies:
         store.save_cookies(profile, captured_cookies)
+
+    # Cache the user's own avatar locally (throttled to at most once per 24h)
+    self_av = poll_result.get("self_avatar")
+    if isinstance(self_av, dict) and self_av.get("b64"):
+        try:
+            from .vault import MessagesVault
+
+            vlt = MessagesVault()
+            if vlt.needs_avatar_check(profile.alias, "self", profile.alias):
+                vlt.save_avatar(
+                    profile.alias,
+                    "self",
+                    profile.alias,
+                    display_name=final_email or profile.alias,
+                    source_url=str(self_av.get("src") or ""),
+                    content_type=str(self_av.get("ct") or "image/jpeg"),
+                    data=base64.b64decode(str(self_av["b64"])),
+                )
+        except Exception:
+            pass
 
     email_label = f" ({final_email})" if final_email else ""
     conv_label = f" — {conv_count} conversation(s) detected" if conv_count > 0 else ""
