@@ -15,11 +15,15 @@ Solves Chrome 144+'s repeated "Allow remote debugging?" prompts:
 
 from __future__ import annotations
 
+import asyncio
+import os
 import queue
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
+
+IDLE_CDP_DETACH_SECONDS = float(os.environ.get("ROSHI_CDP_IDLE_DETACH_SEC", "20"))
 
 from .auth import (
     CANONICAL_DASHBOARD_URL,
@@ -50,6 +54,9 @@ class PersistentCDPBridge:
         self._last_used_at: float = 0.0
         self._reuse_count: int = 0
         self._closed: bool = False
+        self._tb_session_id: str = ""
+        self._tb_page: Any = None
+        self._tb_ctx: Any = None
 
     def _ensure_worker(self) -> None:
         with self._lock:
@@ -63,9 +70,51 @@ class PersistentCDPBridge:
             )
             self._worker_thread.start()
 
+    def _pump_playwright_on_worker(self) -> None:
+        """Drain Playwright's ProactorEventLoop / node.exe stdout pipe with zero CDP traffic.
+
+        Without continuous pumping, Windows stdio pipes between Python and Playwright's
+        node.exe fill up while the worker sits idle, blocking node.exe from replying
+        `Runtime.runIfWaitingForDebugger` to Chrome's `Target.setAutoAttach` and
+        freezing all new tabs/navigations in the user's Chrome browser.
+        """
+        if self._pw is None:
+            return
+        sync_fn = getattr(self._pw, "_sync", None)
+        if callable(sync_fn):
+            try:
+                sync_fn(asyncio.sleep(0.05))
+                return
+            except Exception:
+                pass
+        time.sleep(0.05)
+
+    def _start_playwright_clean(self) -> Any:
+        from playwright.sync_api import sync_playwright
+
+        saved: dict[str, str] = {}
+        for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+            if var in os.environ:
+                saved[var] = os.environ.pop(var)
+        try:
+            return sync_playwright().start()
+        finally:
+            os.environ.update(saved)
+
     def _worker_loop(self) -> None:
         while True:
-            fn, done_ev, box = self._queue.get()
+            if self._cdp_browser is not None:
+                try:
+                    fn, done_ev, box = self._queue.get(timeout=0.05)
+                except queue.Empty:
+                    idle_for = time.time() - (self._last_used_at or self._connected_at or time.time())
+                    if IDLE_CDP_DETACH_SECONDS > 0 and idle_for >= IDLE_CDP_DETACH_SECONDS:
+                        self._teardown_on_worker()
+                    else:
+                        self._pump_playwright_on_worker()
+                    continue
+            else:
+                fn, done_ev, box = self._queue.get()
             if fn is None:
                 self._teardown_on_worker()
                 done_ev.set()
@@ -75,6 +124,8 @@ class PersistentCDPBridge:
             except Exception as exc:
                 box.append((False, exc))
             finally:
+                if self._cdp_browser is not None:
+                    self._last_used_at = time.time()
                 done_ev.set()
 
     def _dispatch(self, fn: Callable[[], Any], *, timeout: float = 300.0) -> Any:
@@ -143,12 +194,12 @@ class PersistentCDPBridge:
         browser_id: str,
         *,
         target_url: str = MESSAGES_WEB_CONVERSATIONS_URL,
+        profile_directory: str | None = None,
+        account_hint: str | None = None,
     ) -> tuple[Any, Any]:
-        from playwright.sync_api import sync_playwright
-
         bid = (browser_id or "chrome").strip().lower() or "chrome"
         if self._pw is None:
-            self._pw = sync_playwright().start()
+            self._pw = self._start_playwright_clean()
 
         if self._is_cdp_alive_on_worker(bid):
             self._reuse_count += 1
@@ -160,6 +211,8 @@ class PersistentCDPBridge:
                     bid,
                     wake_url=target_url,
                     state_dir=self._state_dir,
+                    profile_directory=profile_directory,
+                    account_hint=account_hint,
                 )
             if live_cdp is None:
                 guide = open_remote_debugging_setup(
@@ -221,6 +274,86 @@ class PersistentCDPBridge:
         self._last_used_at = time.time()
         return context, self._page
 
+    def _run_via_twin_bridge(
+        self,
+        browser_id: str,
+        callback: Callable[[Any, Any], Any],
+        *,
+        target_url: str,
+        status_text: str,
+        keep_watching_badge: bool,
+        profile_directory: str | None,
+        account_hint: str | None,
+    ) -> tuple[bool, Any]:
+        """Try executing `callback(context, page)` through TWiN's Bridge MV3 extension first."""
+        try:
+            from .twin_bridge_client import (
+                TwinBridgeClient,
+                ensure_twin_bridge_session,
+            )
+        except Exception:
+            return False, None
+
+        sess = ensure_twin_bridge_session(
+            target_url,
+            browser_id=browser_id,
+            profile_directory=profile_directory,
+            account_hint=account_hint,
+            mcp_id="roshi-google-messages-mcp",
+            wake_if_closed=True,
+        )
+        if sess is None:
+            return False, None
+
+        tb_client = TwinBridgeClient(
+            mcp_id="roshi-google-messages-mcp",
+            session_id=str(sess.get("session_id") or ""),
+            browser_id=str(sess.get("browser_id") or browser_id),
+            profile_directory=str(sess.get("profile_directory") or profile_directory or ""),
+            account_hint=account_hint or "",
+        )
+        try:
+            if (
+                self._tb_page is not None
+                and self._tb_ctx is not None
+                and self._tb_session_id == str(sess.get("session_id") or "")
+                and not self._tb_page.is_closed()
+            ):
+                tb_ctx, tb_page = self._tb_ctx, self._tb_page
+            else:
+                tb_ctx, tb_page, _ = tb_client.open_context_and_page(
+                    target_url,
+                    match_prefixes=["https://messages.google.com/web"],
+                    activate=False,
+                    service_name="Roshi Google Messages",
+                    status_text=status_text,
+                )
+            self._tb_session_id = str(tb_client.session_id or sess.get("session_id") or "")
+            self._tb_ctx = tb_ctx
+            self._tb_page = tb_page
+            self._cdp_browser_id = str(sess.get("browser_id") or browser_id)
+            if not self._connected_at:
+                self._connected_at = time.time()
+            self._last_used_at = time.time()
+            self._reuse_count += 1
+        except Exception:
+            self._tb_page = None
+            self._tb_ctx = None
+            return False, None
+
+        set_agent_control_indicator(tb_page, status_text, mode="active")
+        try:
+            result = callback(tb_ctx, tb_page)
+            return True, result
+        finally:
+            try:
+                if keep_watching_badge:
+                    set_agent_control_indicator(tb_page, "Connected · Ready", mode="watching")
+                else:
+                    clear_agent_control_indicator(tb_page)
+            except Exception:
+                pass
+
     def run_on_live_tab(
         self,
         browser_id: str,
@@ -230,11 +363,29 @@ class PersistentCDPBridge:
         status_text: str = "Agent Active",
         keep_watching_badge: bool = True,
         timeout: float = 300.0,
+        profile_directory: str | None = None,
+        account_hint: str | None = None,
     ) -> Any:
-        """Run `callback(context, page)` on the persistent CDP session with live visual tab indicator."""
+        """Run `callback(context, page)` via TWiN's Bridge when available, else persistent CDP."""
+        handled, tb_result = self._run_via_twin_bridge(
+            browser_id,
+            callback,
+            target_url=target_url,
+            status_text=status_text,
+            keep_watching_badge=keep_watching_badge,
+            profile_directory=profile_directory,
+            account_hint=account_hint,
+        )
+        if handled:
+            return tb_result
 
         def _task() -> Any:
-            context, page = self._ensure_connected_on_worker(browser_id, target_url=target_url)
+            context, page = self._ensure_connected_on_worker(
+                browser_id,
+                target_url=target_url,
+                profile_directory=profile_directory,
+                account_hint=account_hint,
+            )
             set_agent_control_indicator(page, status_text, mode="active")
             try:
                 result = callback(context, page)
@@ -259,8 +410,8 @@ class PersistentCDPBridge:
 
     def status(self) -> dict[str, Any]:
         """Return safe status metadata (NEVER exposes `ws_url`)."""
-        connected = False
-        if self._worker_thread is not None and self._worker_thread.is_alive() and self._cdp_browser is not None:
+        connected = bool(self._tb_page is not None and not self._tb_page.is_closed())
+        if not connected and self._worker_thread is not None and self._worker_thread.is_alive() and self._cdp_browser is not None:
             try:
                 connected = bool(
                     self._dispatch(lambda: self._is_cdp_alive_on_worker(self._cdp_browser_id), timeout=3.0)
@@ -269,15 +420,24 @@ class PersistentCDPBridge:
                 connected = False
         return {
             "connected": connected,
+            "transport": "twin_bridge" if (self._tb_page is not None and not self._tb_page.is_closed()) else "live_cdp",
             "browser": self._cdp_browser_id or "",
             "reuse_count": self._reuse_count,
             "connected_at": self._connected_at or None,
             "last_used_at": self._last_used_at or None,
-            "has_parked_tab": bool(connected and self._page is not None),
+            "has_parked_tab": bool(connected and (self._tb_page is not None or self._page is not None)),
         }
 
     def close(self) -> None:
-        """Cleanly detach CDP and restore the tab's original favicon/title/theme-color without closing Chrome."""
+        """Cleanly detach CDP/bridge and restore the tab's original favicon/title/theme-color without closing Chrome."""
+        if self._tb_page is not None:
+            try:
+                clear_agent_control_indicator(self._tb_page)
+            except Exception:
+                pass
+            self._tb_page = None
+            self._tb_ctx = None
+            self._tb_session_id = ""
         with self._lock:
             if self._worker_thread is None or not self._worker_thread.is_alive():
                 return
