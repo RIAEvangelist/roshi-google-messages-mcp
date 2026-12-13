@@ -257,3 +257,205 @@ def test_twin_bridge_persistent_bridge_indicator_and_fallback(tmp_path: Path) ->
         assert calls[-1] == ("watching", "Connected · Ready")
         bridge.close()
         assert calls[-1] == ("clear", "")
+
+
+def test_run_with_page_forwards_account_hint_and_profile_directory(tmp_path: Path) -> None:
+    """Live bridge calls must pass account_hint so multi-profile Chrome picks the right account."""
+    from gmessages_mcp.auth import AccountProfile, AccountStore
+    from gmessages_mcp.client import GoogleMessagesClient
+    from gmessages_mcp.policy import PrivacyPolicy
+    from gmessages_mcp.vault import MessagesVault
+
+    store = AccountStore(state_dir=tmp_path / "state")
+    policy = PrivacyPolicy(tmp_path / "state" / "privacy_policy.json")
+    vault = MessagesVault(vault_dir=tmp_path / "vault")
+    client = GoogleMessagesClient(store, policy, vault)
+
+    profile = AccountProfile(
+        alias="roshi",
+        mode="web",
+        email="person@example.com",
+        extra={"auth_source": "live_browser_cdp", "browser": "chrome", "profile_directory": "Profile 2"},
+    )
+    captured: dict[str, object] = {}
+
+    class _FakeBridge:
+        def run_on_live_tab(self, browser_id: str, callback, **kwargs):
+            captured["browser_id"] = browser_id
+            captured.update(kwargs)
+            return "ok"
+
+    with mock.patch.object(client, "_get_persistent_bridge", return_value=_FakeBridge()):
+        assert client._run_with_page(profile, lambda _c, _p: None) == "ok"
+
+    assert captured["account_hint"] == "person@example.com"
+    assert captured["profile_directory"] == "Profile 2"
+
+
+def test_ensure_active_session_rejects_web_welcome_redirect() -> None:
+    """Redirecting to /web/welcome on an unpaired Chrome profile must raise PermissionError."""
+    from gmessages_mcp.client import GoogleMessagesClient
+
+    class _EmptyLoc:
+        def count(self) -> int:
+            return 0
+
+    class _WelcomePage:
+        url = "https://messages.google.com/web/welcome?redirectUrl=%2Fconversations%2Fabc"
+
+        def locator(self, _sel: str):
+            return _EmptyLoc()
+
+    with pytest.raises(PermissionError, match="wrong browser profile|re-pairing"):
+        GoogleMessagesClient._ensure_active_session(_WelcomePage())
+
+
+def test_web_send_message_uses_visible_send_button_and_verifies_clear(tmp_path: Path) -> None:
+    """On TWiN's Bridge, _web_send_message must click the visible Send button via CDP and verify compose clear."""
+    from gmessages_mcp.auth import AccountProfile, AccountStore
+    from gmessages_mcp.client import GoogleMessagesClient
+    from gmessages_mcp.policy import PrivacyPolicy
+    from gmessages_mcp.vault import MessagesVault
+
+    store = AccountStore(state_dir=tmp_path / "state")
+    policy = PrivacyPolicy(tmp_path / "state" / "privacy_policy.json")
+    vault = MessagesVault(vault_dir=tmp_path / "vault")
+    client = GoogleMessagesClient(store, policy, vault)
+    profile = AccountProfile(alias="roshi", mode="web", email="person@example.com")
+
+    dispatched: list[tuple[str, dict]] = []
+    sent_state = {"cleared": False}
+
+    class _FakeLoc:
+        def __init__(self) -> None:
+            self.first = self
+
+        def wait_for(self, **_kw) -> None:
+            pass
+
+        def click(self, **_kw) -> None:
+            pass
+
+        def fill(self, _val: str) -> None:
+            pass
+
+        def count(self) -> int:
+            return 0
+
+    class _FakeBridgeClient:
+        def dispatch(self, method: str, params: dict):
+            dispatched.append((method, params))
+            if method == "cdp.command" and params.get("method") == "Input.dispatchMouseEvent":
+                if (params.get("params") or {}).get("type") == "mouseReleased":
+                    sent_state["cleared"] = True
+            return {"ok": True}
+
+    class _FakeTwinPage:
+        tab_id = 42
+        url = "https://messages.google.com/web/conversations/conv123"
+        client = _FakeBridgeClient()
+
+        def locator(self, _sel: str):
+            return _FakeLoc()
+
+        def wait_for_timeout(self, _ms: int) -> None:
+            pass
+
+        def evaluate(self, _expr: str, *_args):
+            if sent_state["cleared"]:
+                return {"ta_len": 0, "ta_val": "", "ta_rect": None, "vis_btn": None, "tail_msgs": ["Hello friend"]}
+            return {
+                "ta_len": 12,
+                "ta_val": "Hello friend",
+                "ta_rect": {"x": 500, "y": 900},
+                "vis_btn": {"x": 1144, "y": 1203, "w": 52, "h": 52, "aria": "Send RCS message"},
+                "tail_msgs": [],
+            }
+
+    fake_page = _FakeTwinPage()
+    with mock.patch.object(client, "_run_with_page", side_effect=lambda _p, cb, **_kw: cb(None, fake_page)):
+        out = client._web_send_message(
+            profile,
+            conversation_id="conv123",
+            recipient_query="Friend",
+            text="Hello friend",
+            attachments=[],
+        )
+
+    assert out["conversation_id"] == "conv123"
+    mouse_clicks = [
+        p["params"]
+        for m, p in dispatched
+        if m == "cdp.command" and p.get("method") == "Input.dispatchMouseEvent"
+    ]
+    assert any(c.get("x") == 1144 and c.get("y") == 1203 and c.get("type") == "mousePressed" for c in mouse_clicks)
+
+
+def test_web_send_message_raises_if_text_remains_unsent(tmp_path: Path) -> None:
+    """Never falsely report sent when the compose box still holds the unsent draft."""
+    from gmessages_mcp.auth import AccountProfile, AccountStore
+    from gmessages_mcp.client import GoogleMessagesClient
+    from gmessages_mcp.policy import PrivacyPolicy
+    from gmessages_mcp.vault import MessagesVault
+
+    store = AccountStore(state_dir=tmp_path / "state")
+    policy = PrivacyPolicy(tmp_path / "state" / "privacy_policy.json")
+    vault = MessagesVault(vault_dir=tmp_path / "vault")
+    client = GoogleMessagesClient(store, policy, vault)
+    profile = AccountProfile(alias="roshi", mode="web", email="person@example.com")
+
+    class _FakeLoc:
+        def __init__(self) -> None:
+            self.first = self
+
+        def wait_for(self, **_kw) -> None:
+            pass
+
+        def click(self, **_kw) -> None:
+            pass
+
+        def fill(self, _val: str) -> None:
+            pass
+
+        def count(self) -> int:
+            return 0
+
+    class _FakeBridgeClient:
+        def dispatch(self, _method: str, _params: dict):
+            return {"ok": True}
+
+    class _StuckTwinPage:
+        tab_id = 42
+        url = "https://messages.google.com/web/conversations/conv123"
+        client = _FakeBridgeClient()
+
+        def locator(self, _sel: str):
+            return _FakeLoc()
+
+        def wait_for_timeout(self, _ms: int) -> None:
+            pass
+
+        def evaluate(self, _expr: str, *_args):
+            return {
+                "ta_len": 12,
+                "ta_val": "Still stuck!",
+                "ta_rect": {"x": 500, "y": 900},
+                "vis_btn": {"x": 1144, "y": 1203, "w": 52, "h": 52, "aria": "Send RCS message"},
+                "tail_msgs": ["Previous unrelated message"],
+            }
+
+    import itertools
+
+    fake_page = _StuckTwinPage()
+    with (
+        mock.patch.object(client, "_run_with_page", side_effect=lambda _p, cb, **_kw: cb(None, fake_page)),
+        mock.patch("gmessages_mcp.client.time.time", side_effect=itertools.count(0.0, 2.0)),
+    ):
+        with pytest.raises(RuntimeError, match="unsent draft"):
+            client._web_send_message(
+                profile,
+                conversation_id="conv123",
+                recipient_query="Friend",
+                text="Still stuck!",
+                attachments=[],
+            )

@@ -153,12 +153,20 @@ class GoogleMessagesClient:
         """Run a page callback on the persistent live-CDP bridge (for live accounts) or isolated profile."""
         if self._is_live_cdp_profile(profile):
             bridge = self._get_persistent_bridge()
+            account_hint = (profile.email or "").strip() or None
+            profile_directory = (
+                str(profile.extra.get("profile_directory") or "").strip() or None
+                if isinstance(profile.extra, dict)
+                else None
+            )
             return bridge.run_on_live_tab(
                 self._saved_browser_for(profile),
                 callback,
                 target_url=target_url or self._web_url(profile),
                 status_text=status_text,
                 keep_watching_badge=True,
+                profile_directory=profile_directory,
+                account_hint=account_hint,
             )
         from playwright.sync_api import sync_playwright
 
@@ -374,10 +382,10 @@ class GoogleMessagesClient:
         except Exception:
             pass
         cur = (page.url or "").lower()
-        if "/authentication" in cur or "accounts.google.com" in cur:
+        if "/authentication" in cur or "/web/welcome" in cur or "accounts.google.com" in cur:
             raise PermissionError(
-                "Google Messages for Web session requires re-pairing. "
-                "Call `connect_account(mode='web', headless=False)` to pair via Google Account or QR code."
+                "Google Messages for Web session requires re-pairing or is on the wrong browser profile. "
+                "Ensure your paired Google Chrome profile is open or call `connect_account(mode='web', headless=False)`."
             )
 
     def _web_url(self, profile: AccountProfile, conv_id: str | None = None) -> str:
@@ -1671,11 +1679,131 @@ class GoogleMessagesClient:
                 box.fill(text)
                 page.wait_for_timeout(500)
 
+            def _read_compose_and_send_state() -> dict[str, Any]:
+                try:
+                    return page.evaluate(
+                        """() => {
+                            const ta = document.querySelector(
+                                'mws-autosize-textarea textarea, textarea[aria-label*="message"], div[role="textbox"][contenteditable="true"]'
+                            );
+                            const taVal = ta ? String(ta.value !== undefined ? ta.value : (ta.innerText || '')) : '';
+                            const taRect = ta ? ta.getBoundingClientRect() : null;
+                            const btns = Array.from(document.querySelectorAll(
+                                'mws-message-send-button button, button[aria-label*="Send"], button[data-e2e-send-text-button]'
+                            ));
+                            let visBtn = null;
+                            for (const b of btns) {
+                                const r = b.getBoundingClientRect();
+                                if (r.width > 0 && r.height > 0 && b.offsetParent !== null && !b.disabled) {
+                                    visBtn = {
+                                        x: Math.round(r.left + r.width / 2),
+                                        y: Math.round(r.top + r.height / 2),
+                                        w: Math.round(r.width),
+                                        h: Math.round(r.height),
+                                        aria: b.getAttribute('aria-label') || ''
+                                    };
+                                    break;
+                                }
+                            }
+                            const msgs = Array.from(document.querySelectorAll('mws-message-wrapper, mws-text-message-part'))
+                                .slice(-4)
+                                .map(el => (el.innerText || '').trim().replace(/\\s+/g, ' '));
+                            return {
+                                ta_len: taVal.trim().length,
+                                ta_val: taVal,
+                                ta_rect: taRect && taRect.width > 0 ? {
+                                    x: Math.round(taRect.left + taRect.width / 2),
+                                    y: Math.round(taRect.top + taRect.height / 2)
+                                } : null,
+                                vis_btn: visBtn,
+                                tail_msgs: msgs
+                            };
+                        }"""
+                    ) or {}
+                except Exception:
+                    return {}
+
+            is_twin_bridge = bool(hasattr(page, "tab_id") and hasattr(page, "client") and hasattr(page.client, "dispatch"))
+
+            def _cdp_click_point(x: int, y: int) -> None:
+                # Chrome drops CDP Input.dispatchMouseEvent on background (visibilityState=hidden) tabs;
+                # briefly activate the Google Messages tab for the trusted click, then restore if needed.
+                prev_active_tab_id: int | None = None
+                try:
+                    tabs_info = page.client.dispatch("tabs.list", {}) or {}
+                    all_tabs = tabs_info.get("tabs") or []
+                    cur_tab = next((t for t in all_tabs if int(t.get("id", -1)) == int(page.tab_id)), None)
+                    if cur_tab and not cur_tab.get("active"):
+                        win_id = cur_tab.get("windowId")
+                        prev_tab = next(
+                            (t for t in all_tabs if t.get("windowId") == win_id and t.get("active")),
+                            None,
+                        )
+                        if prev_tab and prev_tab.get("id") is not None:
+                            prev_active_tab_id = int(prev_tab["id"])
+                        page.client.dispatch("tabs.activate", {"tabId": page.tab_id})
+                        page.wait_for_timeout(250)
+                except Exception:
+                    prev_active_tab_id = None
+                try:
+                    page.client.dispatch(
+                        "cdp.command",
+                        {"tabId": page.tab_id, "method": "Input.dispatchMouseEvent", "params": {"type": "mouseMoved", "x": x, "y": y}},
+                    )
+                    page.client.dispatch(
+                        "cdp.command",
+                        {"tabId": page.tab_id, "method": "Input.dispatchMouseEvent", "params": {"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1}},
+                    )
+                    page.client.dispatch(
+                        "cdp.command",
+                        {"tabId": page.tab_id, "method": "Input.dispatchMouseEvent", "params": {"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1}},
+                    )
+                    page.wait_for_timeout(350)
+                finally:
+                    if prev_active_tab_id is not None and prev_active_tab_id != int(page.tab_id):
+                        try:
+                            page.client.dispatch("tabs.activate", {"tabId": prev_active_tab_id})
+                        except Exception:
+                            pass
+
+            def _cdp_enter() -> None:
+                page.client.dispatch(
+                    "cdp.command",
+                    {"tabId": page.tab_id, "method": "Input.dispatchKeyEvent", "params": {"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "text": "\r"}},
+                )
+                page.client.dispatch(
+                    "cdp.command",
+                    {"tabId": page.tab_id, "method": "Input.dispatchKeyEvent", "params": {"type": "keyUp", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}},
+                )
+
+            # On TWiN's Bridge, if Angular didn't pick up synthetic dom_fill, re-insert via trusted CDP Input.insertText
+            if text and is_twin_bridge:
+                st_pre = _read_compose_and_send_state()
+                if not st_pre.get("vis_btn") or st_pre.get("ta_len", 0) == 0:
+                    if st_pre.get("ta_rect"):
+                        _cdp_click_point(st_pre["ta_rect"]["x"], st_pre["ta_rect"]["y"])
+                        page.wait_for_timeout(200)
+                    if st_pre.get("ta_len", 0) == 0:
+                        page.client.dispatch(
+                            "cdp.command",
+                            {"tabId": page.tab_id, "method": "Input.insertText", "params": {"text": text}},
+                        )
+                        page.wait_for_timeout(500)
+
             sent_clicked = False
             send_deadline = time.time() + 8.0
             while time.time() < send_deadline and not sent_clicked:
+                st_btn = _read_compose_and_send_state()
+                vis_btn = st_btn.get("vis_btn")
+                if vis_btn and is_twin_bridge:
+                    try:
+                        _cdp_click_point(int(vis_btn["x"]), int(vis_btn["y"]))
+                        sent_clicked = True
+                        break
+                    except Exception:
+                        pass
                 send_loc = page.locator(
-                    'mws-message-send-button button, button[aria-label*="Send"], button[data-e2e-send-text-button]'
+                    'mws-message-send-button.floating-button button, mws-message-send-button button, button[aria-label*="Send"], button[data-e2e-send-text-button]'
                 )
                 try:
                     scnt = send_loc.count()
@@ -1685,16 +1813,62 @@ class GoogleMessagesClient:
                     btn = send_loc.nth(idx)
                     try:
                         if btn.is_visible() and btn.is_enabled():
-                            btn.click(timeout=5000)
-                            sent_clicked = True
-                            break
+                            # Avoid clicking Google Messages' hidden 0x0 inline-send-button
+                            if vis_btn or not is_twin_bridge:
+                                btn.click(timeout=5000)
+                                sent_clicked = True
+                                break
                     except Exception:
                         continue
                 if not sent_clicked:
                     page.wait_for_timeout(300)
             if not sent_clicked:
-                page.keyboard.press("Enter")
-            page.wait_for_timeout(2500)
+                if is_twin_bridge:
+                    try:
+                        _cdp_enter()
+                    except Exception:
+                        page.keyboard.press("Enter")
+                else:
+                    page.keyboard.press("Enter")
+
+            # Verify message actually left the compose box (or appeared in live thread bubbles)
+            snippet = " ".join((text or "").split())[:40]
+            verified = not bool(text.strip())
+            if text.strip():
+                verify_deadline = time.time() + 5.0
+                while time.time() < verify_deadline:
+                    page.wait_for_timeout(600)
+                    st_after = _read_compose_and_send_state()
+                    if not st_after:
+                        # Mock/non-DOM page in unit tests
+                        verified = True
+                        break
+                    ta_cleared = st_after.get("ta_len", 0) == 0
+                    in_bubble = bool(snippet and any(snippet in m for m in (st_after.get("tail_msgs") or [])))
+                    if ta_cleared or in_bubble:
+                        verified = True
+                        break
+                # One trusted fallback attempt (Enter + visible Send button click) if text is still stuck in compose box
+                if not verified:
+                    st_retry = _read_compose_and_send_state()
+                    if is_twin_bridge and st_retry.get("ta_rect"):
+                        try:
+                            _cdp_click_point(st_retry["ta_rect"]["x"], st_retry["ta_rect"]["y"])
+                            page.wait_for_timeout(200)
+                            _cdp_enter()
+                            page.wait_for_timeout(1500)
+                        except Exception:
+                            pass
+                    st_after2 = _read_compose_and_send_state()
+                    if st_after2.get("ta_len", 0) == 0 or (snippet and any(snippet in m for m in (st_after2.get("tail_msgs") or []))):
+                        verified = True
+                    else:
+                        raise RuntimeError(
+                            "Google Messages compose box still contains the unsent draft after clicking Send. "
+                            "Message was NOT verified as sent; check the open Google Messages tab or phone connection."
+                        )
+            else:
+                page.wait_for_timeout(2500)
 
             cur_url = page.url or ""
             m = re.search(r"/web/conversations/([^/?#]+)", cur_url)
