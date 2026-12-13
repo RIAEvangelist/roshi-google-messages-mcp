@@ -518,8 +518,11 @@ class TestServerAndManifests(unittest.TestCase):
             self.assertIn(required, names)
 
     def test_all_manifests_valid_json_and_version_consistent(self) -> None:
+        import re as _re
         repo = Path(__file__).resolve().parent.parent
-        self.assertEqual(__version__, "0.3.1")
+        py_ver = _re.search(r'^version\s*=\s*"([^"]+)"', (repo / "pyproject.toml").read_text(encoding="utf-8"), _re.M)
+        self.assertIsNotNone(py_ver)
+        self.assertEqual(__version__, py_ver.group(1))
         self.assertFalse((repo / "auth.json").exists())
         manifests = [
             "plugin.json",

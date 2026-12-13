@@ -207,6 +207,7 @@ def test_live_cdp_attach_cleans_up_temp_tab_and_detaches_without_closing_browser
     }
 
     with (
+        mock.patch("gmessages_mcp.twin_bridge_client.ensure_twin_bridge_session", return_value=None),
         mock.patch.dict("sys.modules", {"playwright.sync_api": mock.MagicMock(sync_playwright=lambda: fake_sync_pw)}),
         mock.patch.object(auth, "resolve_browser_choice", return_value=fake_browser_desc),
         mock.patch.object(auth, "detect_live_browser_cdp", return_value=fake_live_cdp),
@@ -475,6 +476,7 @@ def test_cdp_403_and_offline_auto_open_remote_debugging_and_delegate_from_exebox
     fake_pw = mock.MagicMock()
     fake_pw.chromium.connect_over_cdp.side_effect = RuntimeError("BrowserType.connect_over_cdp: WebSocket error: 403 Forbidden")
     with (
+        mock.patch("gmessages_mcp.twin_bridge_client.ensure_twin_bridge_session", return_value=None),
         mock.patch.object(client, "detect_live_browser_cdp", return_value=fake_live_cdp),
         mock.patch.object(client, "bring_browser_window_to_front", return_value={"focused": True}) as mock_focus,
         mock.patch.object(client, "open_remote_debugging_setup", return_value=fake_guide) as mock_open_rd,
@@ -487,6 +489,7 @@ def test_cdp_403_and_offline_auto_open_remote_debugging_and_delegate_from_exebox
 
     # 2. Live CDP offline -> auto-opens remote debugging with force_open=True
     with (
+        mock.patch("gmessages_mcp.twin_bridge_client.ensure_twin_bridge_session", return_value=None),
         mock.patch.object(client, "detect_live_browser_cdp", return_value=None),
         mock.patch.object(client, "_wake_live_browser_for_cdp", return_value=None),
         mock.patch.object(client, "open_remote_debugging_setup", return_value=fake_guide) as mock_open_rd2,
