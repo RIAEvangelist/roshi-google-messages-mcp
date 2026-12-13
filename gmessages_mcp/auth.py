@@ -457,14 +457,23 @@ def _wake_live_browser_for_cdp(
     wake_url: str = MESSAGES_WEB_CONVERSATIONS_URL,
     state_dir: Path | str | None = None,
     wait_seconds: float = 8.0,
+    profile_directory: str | None = None,
+    account_hint: str | None = None,
 ) -> dict[str, Any] | None:
-    """If remote debugging was previously enabled (`DevToolsActivePort` exists) but browser is closed, launch it cleanly."""
+    """Wake or open the user's real browser directly into the resolved `--profile-directory` and target URL.
+
+    Never gets stuck when the browser is closed (even if no `DevToolsActivePort` file exists yet).
+    """
     live = detect_live_browser_cdp(browser_id)
     if live is not None:
         return live
-    if not _has_devtools_port_file(browser_id):
-        return None
-    open_url_in_browser(wake_url, browser=browser_id, state_dir=state_dir)
+    open_url_in_browser(
+        wake_url,
+        browser=browser_id,
+        state_dir=state_dir,
+        profile_directory=profile_directory,
+        account_hint=account_hint,
+    )
     deadline = time.time() + max(2.0, float(wait_seconds))
     while time.time() < deadline:
         live = detect_live_browser_cdp(browser_id)
@@ -907,13 +916,42 @@ def open_url_in_browser(
     *,
     browser: str | None = None,
     state_dir: Path | str | None = None,
+    profile_directory: str | None = None,
+    account_hint: str | None = None,
+    mcp_id: str = "roshi-google-messages-mcp",
 ) -> dict[str, Any]:
-    """Open a URL in the most recently active window of the user's chosen system browser.
+    """Open a URL directly in the resolved `--profile-directory` of the user's chosen system browser.
 
-    Uses zero custom flags and no `--user-data-dir` so Chrome/Edge/Brave keeps the exact
-    browser profile already loaded in the user's most recently opened window.
+    Works whether the browser is closed or already running, never opens `about:blank`, and uses zero
+    unsupported/automation flags. Delegates via Server Manager when invoked from an isolated Windows desktop.
     """
+    from .browser_profiles import (
+        is_isolated_windows_desktop,
+        resolve_profile_for_account,
+        try_delegate_open_via_server_manager,
+    )
+
     chosen = resolve_browser_choice(browser, state_dir=state_dir, require_chromium=False)
+    bid = str(chosen.get("id") or "chrome").lower()
+    resolved = resolve_profile_for_account(
+        account_hint=account_hint,
+        profile_directory=profile_directory,
+        browser_id=bid,
+        mcp_id=mcp_id,
+    )
+    target_profile = resolved.get("profile_directory")
+
+    if is_isolated_windows_desktop():
+        delegated = try_delegate_open_via_server_manager(
+            url,
+            browser_id=bid,
+            profile_directory=target_profile,
+            account_hint=account_hint,
+            mcp_id=mcp_id,
+        )
+        if delegated is not None:
+            return {"opened": True, "browser": chosen, "profile_directory": target_profile, "delegated": True}
+
     exe = chosen.get("executable_path")
     popen_kwargs: dict[str, Any] = {
         "stdout": subprocess.DEVNULL,
@@ -927,6 +965,17 @@ def open_url_in_browser(
     else:
         popen_kwargs["start_new_session"] = True
 
+    if exe and Path(exe).is_file():
+        cmd = [exe]
+        if target_profile and chosen.get("is_chromium", True):
+            cmd.append(f"--profile-directory={target_profile}")
+        cmd.append(url)
+        try:
+            subprocess.Popen(cmd, **popen_kwargs)
+            return {"opened": True, "browser": chosen, "profile_directory": target_profile}
+        except OSError:
+            pass
+
     if sys.platform == "darwin" and chosen.get("id") not in ("system", "fallback"):
         mac_app_names = {
             "chrome": "Google Chrome",
@@ -938,22 +987,21 @@ def open_url_in_browser(
             "opera": "Opera",
             "chromium": "Chromium",
         }
-        app_name = mac_app_names.get(str(chosen.get("id") or "").lower(), str(chosen.get("name") or ""))
+        app_name = mac_app_names.get(bid, str(chosen.get("name") or ""))
         if app_name:
             try:
-                subprocess.Popen(["open", "-a", app_name, url], **popen_kwargs)
-                return {"opened": True, "browser": chosen}
+                mac_cmd = ["open", "-a", app_name]
+                if target_profile and chosen.get("is_chromium", True):
+                    mac_cmd += ["--args", f"--profile-directory={target_profile}", url]
+                else:
+                    mac_cmd.append(url)
+                subprocess.Popen(mac_cmd, **popen_kwargs)
+                return {"opened": True, "browser": chosen, "profile_directory": target_profile}
             except OSError:
                 pass
 
-    if exe and Path(exe).is_file():
-        try:
-            subprocess.Popen([exe, url], **popen_kwargs)
-            return {"opened": True, "browser": chosen}
-        except OSError:
-            pass
     webbrowser.open(url)
-    return {"opened": True, "browser": chosen}
+    return {"opened": True, "browser": chosen, "profile_directory": target_profile}
 
 
 def detect_system_browser_channel(
@@ -1672,35 +1720,121 @@ def browser_login_google_messages(
     auth_source = "isolated_profile"
 
     live_cdp = None
+    tb_sess = None
+    tb_prof_dir = ""
     if not headless and use_live_browser is not False:
         bid_str = str(chosen_browser.get("id") or "")
-        live_cdp = detect_live_browser_cdp(bid_str)
-        if live_cdp is None:
-            live_cdp = _wake_live_browser_for_cdp(
-                bid_str,
-                wake_url=target_url,
-                state_dir=store.state_dir,
+        saved_chrome_prof = (
+            str(existing_profile.extra.get("chrome_profile_directory") or "").strip()
+            if (existing_profile and isinstance(existing_profile.extra, dict))
+            else ""
+        )
+        acct_hint = (existing_profile.email if existing_profile and existing_profile.email else "") or (alias or "")
+        try:
+            from .twin_bridge_client import TwinBridgeClient, ensure_twin_bridge_session
+
+            tb_sess = ensure_twin_bridge_session(
+                target_url,
+                browser_id=bid_str,
+                profile_directory=saved_chrome_prof or None,
+                account_hint=acct_hint or None,
+                mcp_id="roshi-google-messages-mcp",
+                wake_if_closed=True,
             )
-        if use_live_browser is True and live_cdp is None:
-            setup_guide = open_remote_debugging_setup(
-                bid_str,
-                state_dir=store.state_dir,
-            )
-            return {
-                "status": "needs_remote_debugging_toggle",
-                "mode": mode,
-                "pairing_method": "fi" if mode == "fi" else pairing_method,
-                "browser": setup_guide["browser"],
-                "browser_name": setup_guide["browser_name"],
-                "inspect_url": setup_guide["inspect_url"],
-                "opened_in_browser": setup_guide["opened_in_browser"],
-                "instructions": setup_guide["instructions"],
-                "message": (
-                    f"Opened {setup_guide['inspect_url']} in {setup_guide['browser_name']}. "
-                    "Check 'Allow remote debugging for this browser instance', then retry pairing "
-                    "to connect directly inside your already-open signed-in browser."
-                ),
-            }
+        except Exception:
+            tb_sess = None
+
+        if tb_sess is not None:
+            tb_prof_dir = str(tb_sess.get("profile_directory") or saved_chrome_prof or "").strip()
+            with _account_wizard_lock(acct_dir):
+                tb_client = TwinBridgeClient(
+                    mcp_id="roshi-google-messages-mcp",
+                    session_id=str(tb_sess.get("session_id") or ""),
+                    browser_id=str(tb_sess.get("browser_id") or bid_str),
+                    profile_directory=tb_prof_dir,
+                    account_hint=acct_hint,
+                )
+                tb_ctx, tb_page, opened_temp_tab = tb_client.open_context_and_page(
+                    target_url,
+                    match_prefixes=["https://messages.google.com/web"],
+                    activate=True,
+                    service_name="Roshi Google Messages",
+                    status_text="Connecting account…",
+                )
+                try:
+                    poll_result = _poll_google_messages_session(
+                        tb_ctx,
+                        tb_page,
+                        headless=False,
+                        timeout_seconds=timeout_seconds,
+                        progress_cb=progress_cb,
+                    )
+                    auth_source = "twin_bridge"
+                except Exception:
+                    tb_sess = None
+                finally:
+                    try:
+                        clear_agent_control_indicator(tb_page)
+                    except Exception:
+                        pass
+                    if opened_temp_tab and auth_source == "twin_bridge":
+                        try:
+                            tb_page.close()
+                        except Exception:
+                            pass
+            if auth_source == "twin_bridge":
+                return _finalize_paired_login(
+                    store=store,
+                    poll_result=poll_result,
+                    auth_source=auth_source,
+                    tb_prof_dir=tb_prof_dir,
+                    chosen_browser=chosen_browser,
+                    channel=channel,
+                    browser_path=browser_path,
+                    existing_profile=existing_profile,
+                    alias=alias,
+                    slug=slug,
+                    mode=mode,
+                    pairing_method=pairing_method,
+                    phone_label=phone_label,
+                    labels=labels,
+                    authuser=authuser,
+                    profile_dir=profile_dir,
+                    make_default=make_default,
+                    headless=headless,
+                    timeout_seconds=timeout_seconds,
+                )
+
+        if tb_sess is None:
+            live_cdp = detect_live_browser_cdp(bid_str)
+            if live_cdp is None:
+                live_cdp = _wake_live_browser_for_cdp(
+                    bid_str,
+                    wake_url=target_url,
+                    state_dir=store.state_dir,
+                    profile_directory=saved_chrome_prof or None,
+                    account_hint=acct_hint or None,
+                )
+            if use_live_browser is True and live_cdp is None:
+                setup_guide = open_remote_debugging_setup(
+                    bid_str,
+                    state_dir=store.state_dir,
+                )
+                return {
+                    "status": "needs_remote_debugging_toggle",
+                    "mode": mode,
+                    "pairing_method": "fi" if mode == "fi" else pairing_method,
+                    "browser": setup_guide["browser"],
+                    "browser_name": setup_guide["browser_name"],
+                    "inspect_url": setup_guide["inspect_url"],
+                    "opened_in_browser": setup_guide["opened_in_browser"],
+                    "instructions": setup_guide["instructions"],
+                    "message": (
+                        f"Opened {setup_guide['inspect_url']} in {setup_guide['browser_name']}. "
+                        "Check 'Allow remote debugging for this browser instance', then retry pairing "
+                        "to connect directly inside your already-open signed-in browser."
+                    ),
+                }
 
     with _account_wizard_lock(acct_dir):
         with sync_playwright() as p:
@@ -1839,6 +1973,51 @@ def browser_login_google_messages(
                 finally:
                     context.close()
 
+    return _finalize_paired_login(
+        store=store,
+        poll_result=poll_result,
+        auth_source=auth_source,
+        tb_prof_dir=tb_prof_dir,
+        chosen_browser=chosen_browser,
+        channel=channel,
+        browser_path=browser_path,
+        existing_profile=existing_profile,
+        alias=alias,
+        slug=slug,
+        mode=mode,
+        pairing_method=pairing_method,
+        phone_label=phone_label,
+        labels=labels,
+        authuser=authuser,
+        profile_dir=profile_dir,
+        make_default=make_default,
+        headless=headless,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+def _finalize_paired_login(
+    *,
+    store: AccountStore,
+    poll_result: dict[str, Any],
+    auth_source: str,
+    tb_prof_dir: str,
+    chosen_browser: dict[str, Any],
+    channel: str | None,
+    browser_path: str | None,
+    existing_profile: AccountProfile | None,
+    alias: str | None,
+    slug: str,
+    mode: str,
+    pairing_method: str,
+    phone_label: str,
+    labels: list[str] | None,
+    authuser: int,
+    profile_dir: Path,
+    make_default: bool,
+    headless: bool,
+    timeout_seconds: int,
+) -> dict[str, Any]:
     paired = bool(poll_result.get("paired"))
     captured_cookies = list(poll_result.get("cookies") or [])
     detected_email = str(poll_result.get("detected_email") or "")
@@ -1859,7 +2038,7 @@ def browser_login_google_messages(
         effective_pairing_method = "fi"
     elif saw_qr:
         effective_pairing_method = "qr"
-    elif detected_email or (auth_source == "live_browser_cdp" and already_paired):
+    elif detected_email or (auth_source in ("live_browser_cdp", "twin_bridge") and already_paired):
         effective_pairing_method = "google_account"
     else:
         effective_pairing_method = pairing_method
@@ -1873,6 +2052,8 @@ def browser_login_google_messages(
     )
     merged_extra["browser"] = chosen_browser["id"]
     merged_extra["auth_source"] = auth_source
+    if tb_prof_dir:
+        merged_extra["chrome_profile_directory"] = tb_prof_dir
     profile = AccountProfile(
         alias=final_alias,
         mode=mode,
@@ -1916,7 +2097,7 @@ def browser_login_google_messages(
 
     email_label = f" ({final_email})" if final_email else ""
     conv_label = f" — {conv_count} conversation(s) detected" if conv_count > 0 else ""
-    if already_paired and auth_source == "live_browser_cdp":
+    if already_paired and auth_source in ("live_browser_cdp", "twin_bridge"):
         summary_msg = (
             f"Device pairing complete! Reused your active Google Messages session in {chosen_browser['name']}"
             f"{email_label}{conv_label} — no QR code scan was needed."

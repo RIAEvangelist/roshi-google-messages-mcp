@@ -519,7 +519,7 @@ class TestServerAndManifests(unittest.TestCase):
 
     def test_all_manifests_valid_json_and_version_consistent(self) -> None:
         repo = Path(__file__).resolve().parent.parent
-        self.assertEqual(__version__, "0.3.0")
+        self.assertEqual(__version__, "0.3.1")
         self.assertFalse((repo / "auth.json").exists())
         manifests = [
             "plugin.json",

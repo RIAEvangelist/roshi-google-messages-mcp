@@ -188,6 +188,11 @@ def set_agent_control_indicator(
     """Apply or update the visual 'Under Agent Control' indicator (favicon, theme-color, title, border, pill)."""
     if page is None:
         return False
+    if callable(getattr(type(page), "set_indicator", None)):
+        try:
+            return bool(page.set_indicator(status_text, mode=mode, service_name=service_name))
+        except Exception:
+            pass
     cfg = {
         "serviceName": service_name,
         "statusText": status_text,
@@ -210,6 +215,11 @@ def clear_agent_control_indicator(page: Any) -> bool:
     """Cleanly remove the visual overlay and restore original favicon, theme-color, and title."""
     if page is None:
         return False
+    if callable(getattr(type(page), "clear_indicator", None)):
+        try:
+            return bool(page.clear_indicator())
+        except Exception:
+            pass
     try:
         page.evaluate(_CLEAR_INDICATOR_JS)
         return True

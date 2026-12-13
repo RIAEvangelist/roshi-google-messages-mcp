@@ -1,0 +1,731 @@
+"""Zero-dependency TWiN's Bridge Python Client for all Roshi & TWiN MCPs.
+
+Allows any Roshi MCP (`roshi-google-chat-mcp`, `roshi-google-messages-mcp`, `roshi-recorder-mcp`,
+`roshi-tyler-tech-mcp`, `roshi-one-legal-mcp`, and future tools) to:
+1. Check whether TWiN's Bridge is installed / connected via Roshi Server Manager.
+2. Auto-wake the exact `--profile-directory` cleanly onto a real target URL if the browser is closed.
+3. Pull fresh domain-scoped cookies silently (`cookies.getAll`) with zero visible tabs or CDP prompts.
+4. Drive live browser tabs with a Playwright-compatible `TwinBridgeContext` / `TwinBridgePage` wrapper
+   and global Roshi "Under Agent Control" visual tab indicators.
+
+Falls back gracefully (`available=False` / raises `TwinBridgeUnavailableError`) when TWiN's Bridge
+is not installed, paused, or Server Manager is offline so MCPs seamlessly use live CDP / Playwright.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable
+
+
+class TwinBridgeUnavailableError(RuntimeError):
+    """Raised when TWiN's Bridge cannot serve the request (not installed, paused, or offline)."""
+
+
+def _get_shared_dir() -> Path:
+    override = os.environ.get("TWIN_ROSHI_HOME", "").strip()
+    if override:
+        base = Path(os.path.expanduser(override))
+    elif sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        base = Path(local_app) / "TWiN" / "Roshi-MCP"
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support" / "TWiN" / "Roshi-MCP"
+    else:
+        xdg = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+        base = Path(xdg) / "TWiN" / "Roshi-MCP"
+    return base / "shared"
+
+
+def _load_bridge_auth() -> tuple[int, str]:
+    auth_path = _get_shared_dir() / "twin_bridge_auth.json"
+    if auth_path.is_file():
+        try:
+            raw = json.loads(auth_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return int(raw.get("port") or 8790), str(raw.get("token") or "")
+        except Exception:
+            pass
+    return 8790, ""
+
+
+def _loopback_opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def sanitize_playwright_cookies(cookies: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Sanitize cookie dicts cleanly for Playwright `context.add_cookies(...)`."""
+    sanitized: list[dict[str, Any]] = []
+    for c in cookies or []:
+        if not isinstance(c, dict):
+            continue
+        name = str(c.get("name") or "").strip()
+        value = c.get("value")
+        if not name or value is None:
+            continue
+        domain = str(c.get("domain") or "").strip()
+        if not domain:
+            continue
+        entry: dict[str, Any] = {
+            "name": name,
+            "value": str(value),
+            "domain": domain,
+            "path": str(c.get("path") or "/").strip() or "/",
+            "secure": bool(c.get("secure", True)),
+            "httpOnly": bool(c.get("httpOnly", False)),
+        }
+        exp = c.get("expires")
+        if isinstance(exp, (int, float)) and exp > 0:
+            entry["expires"] = float(exp)
+        same_site = c.get("sameSite")
+        if same_site in ("Strict", "Lax", "None"):
+            entry["sameSite"] = same_site
+        sanitized.append(entry)
+    return sanitized
+
+
+def build_httpx_cookies(cookies: list[dict[str, Any]]) -> Any:
+    """Build a domain/path-scoped `httpx.Cookies` jar preserving exact subdomain scoping."""
+    import httpx
+
+    jar = httpx.Cookies()
+    for c in cookies or []:
+        name = str(c.get("name") or "").strip()
+        val = str(c.get("value") or "")
+        dom = str(c.get("domain") or "").strip()
+        path = str(c.get("path") or "/").strip() or "/"
+        if name and dom:
+            jar.set(name, val, domain=dom, path=path)
+    return jar
+
+
+def get_twin_bridge_status(
+    *,
+    browser_id: str | None = None,
+    profile_directory: str | None = None,
+    account_hint: str | None = None,
+    mcp_id: str = "",
+    timeout: float = 0.8,
+) -> dict[str, Any]:
+    """Query Roshi Server Manager's TWiN's Bridge status (safe metadata only, never throws)."""
+    port, _token = _load_bridge_auth()
+    params = {}
+    if browser_id:
+        params["browser"] = browser_id
+    if profile_directory:
+        params["profile_directory"] = profile_directory
+    if account_hint:
+        params["account_hint"] = account_hint
+    if mcp_id:
+        params["mcp_id"] = mcp_id
+    qs = f"?{urllib.parse.urlencode(params)}" if params else ""
+    url = f"http://127.0.0.1:{port}/api/v1/twin-bridge/status{qs}"
+    req = urllib.request.Request(url, method="GET")
+    try:
+        with _loopback_opener().open(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {
+        "server_manager_online": False,
+        "extension_installed": False,
+        "connected": False,
+        "session_count": 0,
+        "active_session_count": 0,
+        "sessions": [],
+    }
+
+
+def _match_session(
+    sessions: list[dict[str, Any]],
+    *,
+    browser_id: str | None = None,
+    profile_directory: str | None = None,
+    account_hint: str | None = None,
+) -> dict[str, Any] | None:
+    active = [s for s in (sessions or []) if not s.get("paused")]
+    if not active:
+        return None
+    bid = (browser_id or "").strip().lower()
+    pdir = (profile_directory or "").strip().lower()
+    hint = (account_hint or "").strip().lower()
+
+    if bid and pdir:
+        for s in active:
+            if str(s.get("browser") or "").lower() == bid and str(s.get("profile_directory") or "").lower() == pdir:
+                return s
+    if pdir:
+        for s in active:
+            if str(s.get("profile_directory") or "").lower() == pdir:
+                return s
+    if hint and "@" in hint:
+        for s in active:
+            if str(s.get("profile_email") or "").strip().lower() == hint:
+                return s
+    if bid:
+        same_browser = [s for s in active if str(s.get("browser") or "").lower() == bid]
+        if len(same_browser) == 1:
+            return same_browser[0]
+        if same_browser:
+            return same_browser[0]
+    if len(active) == 1:
+        return active[0]
+    return active[0]
+
+
+def ensure_twin_bridge_session(
+    target_url: str,
+    *,
+    browser_id: str | None = None,
+    profile_directory: str | None = None,
+    account_hint: str | None = None,
+    mcp_id: str = "",
+    wait_seconds: float = 8.0,
+    wake_if_closed: bool = True,
+) -> dict[str, Any] | None:
+    """Return a ready TWiN's Bridge session dict, waking the resolved browser profile if closed."""
+    st = get_twin_bridge_status(
+        browser_id=browser_id,
+        profile_directory=profile_directory,
+        account_hint=account_hint,
+        mcp_id=mcp_id,
+    )
+    if not st.get("server_manager_online"):
+        return None
+
+    sessions = list(st.get("sessions") or [])
+    matched = _match_session(
+        sessions,
+        browser_id=browser_id,
+        profile_directory=profile_directory,
+        account_hint=account_hint,
+    )
+    if matched is not None:
+        return matched
+
+    # If all matching sessions are paused, respect user pause without spawning windows!
+    if sessions and all(s.get("paused") for s in sessions):
+        return None
+
+    # Only wake a closed browser if TWiN's Bridge extension is actually installed
+    if not wake_if_closed or not st.get("extension_installed"):
+        return None
+
+    clean_url = (target_url or "").strip()
+    if not clean_url or clean_url.lower() == "about:blank":
+        return None
+
+    port, _token = _load_bridge_auth()
+    open_payload = {
+        "url": clean_url,
+        "browser": browser_id,
+        "profile_directory": profile_directory,
+        "account_hint": account_hint,
+        "mcp_id": mcp_id,
+    }
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v1/browser/open",
+        data=json.dumps(open_payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with _loopback_opener().open(req, timeout=4.0) as resp:
+            opened = json.loads(resp.read().decode("utf-8"))
+            if not isinstance(opened, dict) or not opened.get("launched"):
+                return None
+    except Exception:
+        return None
+
+    deadline = time.monotonic() + max(2.0, float(wait_seconds))
+    while time.monotonic() < deadline:
+        st = get_twin_bridge_status(
+            browser_id=browser_id,
+            profile_directory=profile_directory,
+            account_hint=account_hint,
+            mcp_id=mcp_id,
+        )
+        matched = _match_session(
+            list(st.get("sessions") or []),
+            browser_id=browser_id,
+            profile_directory=profile_directory,
+            account_hint=account_hint,
+        )
+        if matched is not None:
+            return matched
+        time.sleep(0.25)
+    return None
+
+
+class TwinBridgeClient:
+    """Authenticated loopback RPC client to Roshi Server Manager's TWiN's Bridge hub."""
+
+    def __init__(
+        self,
+        *,
+        mcp_id: str = "twin-roshi-mcp",
+        session_id: str = "",
+        browser_id: str = "",
+        profile_directory: str = "",
+        account_hint: str = "",
+    ) -> None:
+        self.mcp_id = mcp_id
+        self.session_id = session_id
+        self.browser_id = browser_id
+        self.profile_directory = profile_directory
+        self.account_hint = account_hint
+
+    def dispatch(
+        self,
+        action: str,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout: float = 45.0,
+    ) -> Any:
+        port, token = _load_bridge_auth()
+        if not token:
+            raise TwinBridgeUnavailableError("TWiN's Bridge shared auth token is not initialized.")
+
+        payload_params = dict(params or {})
+        payload_params.setdefault("mcp_id", self.mcp_id)
+        body = {
+            "action": action,
+            "params": payload_params,
+            "session_id": self.session_id or None,
+            "browser": self.browser_id or None,
+            "profile_directory": self.profile_directory or None,
+            "account_hint": self.account_hint or None,
+            "mcp_id": self.mcp_id,
+            "timeout": float(timeout),
+        }
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/v1/twin-bridge/dispatch",
+            data=json.dumps(body, separators=(",", ":")).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {token}",
+            },
+            method="POST",
+        )
+        try:
+            with _loopback_opener().open(req, timeout=float(timeout) + 5.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8", errors="replace")
+            try:
+                err_obj = json.loads(raw)
+                msg = str(err_obj.get("error") or raw)
+                code = str(err_obj.get("error_code") or "")
+            except Exception:
+                msg = raw or str(exc)
+                code = ""
+            if exc.code in (404, 409, 503) or code in ("NO_SESSION", "BRIDGE_PAUSED"):
+                raise TwinBridgeUnavailableError(msg) from exc
+            raise RuntimeError(msg) from exc
+        except (urllib.error.URLError, OSError) as exc:
+            raise TwinBridgeUnavailableError(f"Server Manager TWiN's Bridge unreachable: {exc}") from exc
+
+        if not isinstance(data, dict) or not data.get("ok"):
+            err_msg = str((data or {}).get("error") or "TWiN's Bridge command failed.")
+            if (data or {}).get("error_code") in ("NO_SESSION", "BRIDGE_PAUSED"):
+                raise TwinBridgeUnavailableError(err_msg)
+            raise RuntimeError(err_msg)
+        if not self.session_id and data.get("session_id"):
+            self.session_id = str(data["session_id"])
+        return data.get("result")
+
+    def get_cookies(
+        self,
+        *,
+        domains: list[str] | None = None,
+        urls: list[str] | None = None,
+        names: list[str] | None = None,
+        timeout: float = 15.0,
+    ) -> list[dict[str, Any]]:
+        res = self.dispatch(
+            "cookies.getAll",
+            {
+                "domains": list(domains or []),
+                "urls": list(urls or []),
+                "names": list(names or []),
+            },
+            timeout=timeout,
+        )
+        return sanitize_playwright_cookies((res or {}).get("cookies") or [])
+
+    def ensure_tab(
+        self,
+        url: str,
+        *,
+        match_prefixes: list[str] | None = None,
+        activate: bool = True,
+        navigate_if_different: bool = False,
+        indicator: dict[str, Any] | None = None,
+        timeout: float = 40.0,
+    ) -> tuple[dict[str, Any], bool]:
+        res = self.dispatch(
+            "tabs.ensure",
+            {
+                "url": url,
+                "match_prefixes": match_prefixes,
+                "activate": activate,
+                "navigate_if_different": navigate_if_different,
+                "indicator": indicator,
+                "timeout_ms": int(timeout * 1000),
+            },
+            timeout=timeout + 5.0,
+        )
+        tab = (res or {}).get("tab") or {}
+        return tab, bool((res or {}).get("opened_new", False))
+
+    def open_context_and_page(
+        self,
+        target_url: str,
+        *,
+        match_prefixes: list[str] | None = None,
+        activate: bool = True,
+        service_name: str = "TWiN's Bridge",
+        status_text: str = "Agent Active",
+    ) -> tuple["TwinBridgeContext", "TwinBridgePage", bool]:
+        tab, opened_new = self.ensure_tab(
+            target_url,
+            match_prefixes=match_prefixes,
+            activate=activate,
+            indicator={
+                "serviceName": service_name,
+                "statusText": status_text,
+                "mode": "active",
+            },
+        )
+        ctx = TwinBridgeContext(self)
+        page = TwinBridgePage(self, int(tab["id"]), initial_url=str(tab.get("url") or target_url))
+        return ctx, page, opened_new
+
+
+def _js_call_expression(script_or_fn: str, arg: Any = None) -> str:
+    """Convert Playwright-style arrow/function expressions or inline JS cleanly for Runtime.evaluate."""
+    stripped = (script_or_fn or "").strip()
+    arg_json = json.dumps(arg) if arg is not None else "undefined"
+    is_fn = bool(
+        re.match(r"^(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)", stripped)
+    )
+    if is_fn:
+        if arg is not None:
+            return f"({stripped})({arg_json})"
+        return f"({stripped})()"
+    return stripped
+
+
+class TwinBridgeKeyboard:
+    def __init__(self, page: "TwinBridgePage") -> None:
+        self._page = page
+
+    def press(self, key: str) -> None:
+        key_str = str(key or "Enter")
+        # Prefer pure DOM key dispatch for common Enter without requiring debugger infobar if already scripted;
+        # fall back cleanly to CDP Input.dispatchKeyEvent when attached or needed.
+        if self._page._debugger_attached or key_str not in ("Enter", "Escape", "Tab"):
+            vk = {"Enter": 13, "Escape": 27, "Tab": 9, "Backspace": 8}.get(key_str, 0)
+            self._page.client.dispatch(
+                "cdp.command",
+                {
+                    "tabId": self._page.tab_id,
+                    "method": "Input.dispatchKeyEvent",
+                    "params": {"type": "keyDown", "key": key_str, "windowsVirtualKeyCode": vk},
+                },
+            )
+            self._page.client.dispatch(
+                "cdp.command",
+                {
+                    "tabId": self._page.tab_id,
+                    "method": "Input.dispatchKeyEvent",
+                    "params": {"type": "keyUp", "key": key_str, "windowsVirtualKeyCode": vk},
+                },
+            )
+            return
+        self._page.client.dispatch(
+            "scripting.action",
+            {"tabId": self._page.tab_id, "action": "dom_press_key", "args": {"key": key_str}},
+        )
+
+
+class TwinBridgeLocator:
+    """Playwright Locator-compatible wrapper backed by TWiN's Bridge."""
+
+    def __init__(self, page: "TwinBridgePage", selector: str, index: int = 0) -> None:
+        self._page = page
+        self._selector = selector
+        self._index = index
+
+    @property
+    def first(self) -> "TwinBridgeLocator":
+        return TwinBridgeLocator(self._page, self._selector, index=0)
+
+    def nth(self, idx: int) -> "TwinBridgeLocator":
+        return TwinBridgeLocator(self._page, self._selector, index=int(idx))
+
+    def locator(self, child_selector: str) -> "TwinBridgeLocator":
+        # Compound selector support for simple child queries
+        combined = f"{self._selector} {child_selector}".strip()
+        return TwinBridgeLocator(self._page, combined, index=0)
+
+    def _query(self) -> dict[str, Any]:
+        res = self._page.client.dispatch(
+            "scripting.action",
+            {
+                "tabId": self._page.tab_id,
+                "action": "query_selectors",
+                "args": {"selector": self._selector, "index": self._index},
+            },
+        )
+        return (res or {}).get("result") or {}
+
+    def count(self) -> int:
+        return int(self._query().get("count") or 0)
+
+    def is_visible(self) -> bool:
+        return bool(self._query().get("visible", False))
+
+    def is_enabled(self) -> bool:
+        return bool(self._query().get("enabled", False))
+
+    def wait_for(self, *, state: str = "visible", timeout: float = 15_000) -> None:
+        res = self._page.client.dispatch(
+            "scripting.action",
+            {
+                "tabId": self._page.tab_id,
+                "action": "wait_selector",
+                "args": {
+                    "selector": self._selector,
+                    "state": state,
+                    "timeout_ms": int(timeout),
+                },
+            },
+            timeout=max(10.0, float(timeout) / 1000.0 + 5.0),
+        )
+        out = (res or {}).get("result") or {}
+        if not out.get("found"):
+            raise TimeoutError(f"Locator {self._selector!r} did not reach state={state!r} within {timeout}ms.")
+
+    def click(self, timeout: float | None = None) -> None:
+        if timeout:
+            self.wait_for(state="visible", timeout=timeout)
+        res = self._page.client.dispatch(
+            "scripting.action",
+            {
+                "tabId": self._page.tab_id,
+                "action": "dom_click",
+                "args": {"selector": self._selector, "index": self._index},
+            },
+        )
+        out = (res or {}).get("result") or {}
+        if not out.get("ok"):
+            raise RuntimeError(out.get("error") or f"Failed to click {self._selector!r}")
+
+    def hover(self, timeout: float | None = None) -> None:
+        if timeout:
+            self.wait_for(state="visible", timeout=timeout)
+        res = self._page.client.dispatch(
+            "scripting.action",
+            {
+                "tabId": self._page.tab_id,
+                "action": "dom_hover",
+                "args": {"selector": self._selector, "index": self._index},
+            },
+        )
+        out = (res or {}).get("result") or {}
+        if not out.get("ok"):
+            raise RuntimeError(out.get("error") or f"Failed to hover {self._selector!r}")
+
+    def fill(self, value: str) -> None:
+        res = self._page.client.dispatch(
+            "scripting.action",
+            {
+                "tabId": self._page.tab_id,
+                "action": "dom_fill",
+                "args": {"selector": self._selector, "index": self._index, "value": str(value)},
+            },
+        )
+        out = (res or {}).get("result") or {}
+        if not out.get("ok"):
+            raise RuntimeError(out.get("error") or f"Failed to fill {self._selector!r}")
+
+    def set_input_files(self, files: str | list[str]) -> None:
+        file_list = [str(files)] if isinstance(files, (str, Path)) else [str(f) for f in files]
+        self._page._debugger_attached = True
+        self._page.client.dispatch(
+            "cdp.set_file_input_files",
+            {
+                "tabId": self._page.tab_id,
+                "selector": self._selector,
+                "files": file_list,
+            },
+        )
+
+
+class TwinBridgePage:
+    """Playwright Page-compatible wrapper backed by TWiN's Bridge (`tabs` + `scripting` + `debugger`)."""
+
+    def __init__(self, client: TwinBridgeClient, tab_id: int, *, initial_url: str = "") -> None:
+        self.client = client
+        self.tab_id = int(tab_id)
+        self._cached_url = initial_url
+        self._closed = False
+        self._debugger_attached = False
+        self.keyboard = TwinBridgeKeyboard(self)
+
+    @property
+    def url(self) -> str:
+        if self._closed:
+            return self._cached_url
+        try:
+            res = self.client.dispatch(
+                "scripting.action",
+                {"tabId": self.tab_id, "action": "page_info"},
+                timeout=6.0,
+            )
+            info = (res or {}).get("result") or {}
+            if info.get("url"):
+                self._cached_url = str(info["url"])
+        except Exception:
+            pass
+        return self._cached_url
+
+    def is_closed(self) -> bool:
+        return self._closed
+
+    def bring_to_front(self) -> None:
+        self.client.dispatch("tabs.activate", {"tabId": self.tab_id})
+
+    def goto(self, url: str, *, wait_until: str = "domcontentloaded", timeout: float = 40_000) -> None:
+        res = self.client.dispatch(
+            "tabs.navigate",
+            {"tabId": self.tab_id, "url": url, "timeout_ms": int(timeout)},
+            timeout=max(15.0, float(timeout) / 1000.0 + 5.0),
+        )
+        tab = (res or {}).get("tab") or {}
+        if tab.get("url"):
+            self._cached_url = str(tab["url"])
+
+    def wait_for_timeout(self, ms: float) -> None:
+        time.sleep(max(0.0, float(ms) / 1000.0))
+
+    def wait_for_selector(self, selector: str, *, state: str = "attached", timeout: float = 15_000) -> Any:
+        loc = self.locator(selector)
+        loc.wait_for(state=state, timeout=timeout)
+        return loc
+
+    def wait_for_url(self, pattern: Any, *, timeout: float = 60_000) -> str:
+        deadline = time.monotonic() + max(1.0, float(timeout) / 1000.0)
+        while time.monotonic() < deadline:
+            cur = self.url
+            if isinstance(pattern, re.Pattern):
+                if pattern.search(cur):
+                    return cur
+            elif callable(pattern):
+                if pattern(cur):
+                    return cur
+            elif str(pattern) in cur:
+                return cur
+            time.sleep(0.5)
+        raise TimeoutError(f"Timed out waiting for URL matching {pattern!r} (last URL: {self._cached_url})")
+
+    def locator(self, selector: str) -> TwinBridgeLocator:
+        return TwinBridgeLocator(self, selector)
+
+    def scripting_action(self, action: str, args: dict[str, Any] | None = None, *, timeout: float = 30.0) -> Any:
+        res = self.client.dispatch(
+            "scripting.action",
+            {"tabId": self.tab_id, "action": action, "args": args or {}},
+            timeout=timeout,
+        )
+        return (res or {}).get("result")
+
+    def set_indicator(
+        self,
+        status_text: str,
+        *,
+        mode: str = "active",
+        service_name: str = "TWiN's Bridge",
+    ) -> bool:
+        try:
+            self.client.dispatch(
+                "indicator.set",
+                {
+                    "tabId": self.tab_id,
+                    "serviceName": service_name,
+                    "statusText": status_text,
+                    "mode": mode,
+                },
+            )
+            return True
+        except Exception:
+            return False
+
+    def clear_indicator(self) -> bool:
+        try:
+            self.client.dispatch("indicator.clear", {"tabId": self.tab_id})
+            return True
+        except Exception:
+            return False
+
+    def evaluate(self, script_or_fn: str, arg: Any = None) -> Any:
+        expr = _js_call_expression(script_or_fn, arg)
+        self._debugger_attached = True
+        res = self.client.dispatch(
+            "cdp.evaluate",
+            {"tabId": self.tab_id, "expression": expr, "awaitPromise": True},
+        )
+        return (res or {}).get("value")
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.client.dispatch("tabs.close", {"tabId": self.tab_id})
+        except Exception:
+            pass
+
+
+class TwinBridgeContext:
+    """Playwright BrowserContext-compatible wrapper backed by TWiN's Bridge."""
+
+    def __init__(self, client: TwinBridgeClient) -> None:
+        self.client = client
+
+    @property
+    def pages(self) -> list[TwinBridgePage]:
+        res = self.client.dispatch("tabs.list", {})
+        return [
+            TwinBridgePage(self.client, int(t["id"]), initial_url=str(t.get("url") or ""))
+            for t in (res or {}).get("tabs") or []
+            if t.get("id")
+        ]
+
+    def new_page(self, url: str = "https://roshi.servers.local/") -> TwinBridgePage:
+        tab, _ = self.client.ensure_tab(url, match_prefixes=["__never_reuse__"], activate=True)
+        return TwinBridgePage(self.client, int(tab["id"]), initial_url=str(tab.get("url") or url))
+
+    def cookies(self, urls: str | list[str] | None = None) -> list[dict[str, Any]]:
+        url_list = [str(urls)] if isinstance(urls, str) else list(urls or [])
+        domains: list[str] = []
+        for u in url_list:
+            parsed = urllib.parse.urlparse(u)
+            host = (parsed.hostname or u).strip().lower()
+            if host:
+                domains.append(host)
+                parts = host.split(".")
+                if len(parts) >= 2:
+                    domains.append(".".join(parts[-2:]))
+        return self.client.get_cookies(urls=url_list or None, domains=list(dict.fromkeys(domains)) or None)

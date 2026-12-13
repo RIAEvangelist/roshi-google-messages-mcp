@@ -184,3 +184,73 @@ def test_daemon_bridge_endpoint_loopback_guard_and_stdio_client_proxy(tmp_path: 
             fake_daemon_cli.list_conversations_live.assert_called_once()
         finally:
             mgr.stop()
+
+
+def test_twin_bridge_persistent_bridge_indicator_and_fallback(tmp_path: Path) -> None:
+    import gmessages_mcp.twin_bridge_client as tb_mod
+
+    state_dir = tmp_path / "state"
+    calls: list[tuple[str, str]] = []
+
+    class _FakePage:
+        def __init__(self) -> None:
+            self.url = "https://messages.google.com/web/conversations"
+            self._closed = False
+
+        def is_closed(self) -> bool:
+            return self._closed
+
+        def set_indicator(self, status: str, *, mode: str = "active", service_name: str = "") -> bool:
+            calls.append((mode, status))
+            return True
+
+        def clear_indicator(self) -> bool:
+            calls.append(("clear", ""))
+            return True
+
+        def scripting_action(self, action: str, args: dict | None = None) -> list[dict]:
+            assert action == "scrape_gmessages_conversations"
+            return [
+                {
+                    "conversation_id": "conv-1",
+                    "display_name": "Alex Rivera",
+                    "snippet": "See you soon",
+                    "unread_count": 1,
+                    "is_group": False,
+                    "avatar_src": "",
+                }
+            ]
+
+    fake_page = _FakePage()
+    fake_ctx = object()
+
+    class _FakeClient:
+        def __init__(self, **kw: object) -> None:
+            self.session_id = str(kw.get("session_id") or "tb-1")
+
+        def open_context_and_page(self, *args: object, **kwargs: object):
+            return fake_ctx, fake_page, False
+
+    bridge = browser_bridge.PersistentCDPBridge(state_dir=state_dir)
+    with (
+        mock.patch.object(
+            tb_mod,
+            "ensure_twin_bridge_session",
+            return_value={"session_id": "tb-1", "browser_id": "chrome", "profile_directory": "Default"},
+        ),
+        mock.patch.object(tb_mod, "TwinBridgeClient", _FakeClient),
+    ):
+        out = bridge.run_on_live_tab(
+            "chrome",
+            lambda _ctx, pg: pg.scripting_action("scrape_gmessages_conversations", {"max_items": 10}),
+            status_text="Syncing SMS…",
+            keep_watching_badge=True,
+        )
+        assert out and out[0]["conversation_id"] == "conv-1"
+        st = bridge.status()
+        assert st["connected"] is True
+        assert st["transport"] == "twin_bridge"
+        assert calls[0] == ("active", "Syncing SMS…")
+        assert calls[-1] == ("watching", "Connected · Ready")
+        bridge.close()
+        assert calls[-1] == ("clear", "")

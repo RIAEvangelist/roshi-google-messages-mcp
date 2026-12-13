@@ -78,7 +78,7 @@ class GoogleMessagesClient:
 
     def _is_live_cdp_profile(self, profile: AccountProfile) -> bool:
         extra = profile.extra if isinstance(profile.extra, dict) else {}
-        return str(extra.get("auth_source") or "").strip() == "live_browser_cdp"
+        return str(extra.get("auth_source") or "").strip() in ("live_browser_cdp", "twin_bridge")
 
     def _saved_browser_for(self, profile: AccountProfile) -> str:
         extra = profile.extra if isinstance(profile.extra, dict) else {}
@@ -396,6 +396,13 @@ class GoogleMessagesClient:
         """Download an authenticated avatar image via the active browser tab (capped at 2 MB)."""
         if not src_url:
             return None
+        if callable(getattr(type(page), "scripting_action", None)):
+            try:
+                res = page.scripting_action("fetch_blob_b64", {"url": src_url, "max_bytes": 2 * 1024 * 1024})
+                if isinstance(res, dict) and res.get("b64"):
+                    return base64.b64decode(res["b64"]), str(res.get("ct") or "image/jpeg")
+            except Exception:
+                pass
         try:
             res = page.evaluate(
                 """async (src) => {
@@ -516,7 +523,14 @@ class GoogleMessagesClient:
         page.wait_for_timeout(900)
         self._maybe_refresh_self_avatar(page, profile)
 
-        items = page.evaluate(
+        items = None
+        if callable(getattr(type(page), "scripting_action", None)):
+            try:
+                items = page.scripting_action("scrape_gmessages_conversations", {"max_items": int(limit)})
+            except Exception:
+                items = None
+        if items is None:
+            items = page.evaluate(
             """(maxItems) => {
                 const out = [];
                 const seen = new Set();
@@ -662,7 +676,17 @@ class GoogleMessagesClient:
                 src_url=conv_av_src,
             )
 
-        raw_items = page.evaluate(
+        raw_items = None
+        if callable(getattr(type(page), "scripting_action", None)):
+            try:
+                raw_items = page.scripting_action(
+                    "scrape_gmessages_messages",
+                    {"max_count": int(limit), "fetch_media": bool(download_media)},
+                )
+            except Exception:
+                raw_items = None
+        if raw_items is None:
+            raw_items = page.evaluate(
             """async (args) => {
                 const { maxCount, fetchMedia } = args;
                 const nodes = Array.from(
@@ -1297,6 +1321,234 @@ class GoogleMessagesClient:
             "message": self.policy.redact_message(msg_obj)[0],
         }
 
+    @staticmethod
+    def _count_composer_attachments(page: Any) -> int:
+        """Count visible attachment preview items currently staged in the Google Messages composer."""
+        try:
+            return int(
+                page.evaluate(
+                    """() => {
+                        const selectors = [
+                            'mws-attachment-preview',
+                            'mw-attachment-preview',
+                            'mws-message-compose-attachments img',
+                            'mws-message-compose img[src^="blob:"]',
+                            'mws-message-compose audio',
+                            'mws-message-compose video',
+                            'mws-message-compose [data-e2e-attachment-preview]',
+                            'mws-message-compose button[aria-label*="Remove"]',
+                            'mws-message-compose button[aria-label*="remove"]',
+                            'mws-message-compose button[aria-label*="Delete attachment"]',
+                            'mws-message-compose mws-file-attachment',
+                            'mws-message-compose mws-audio-attachment',
+                            'mws-message-compose mws-image-attachment',
+                            '[data-e2e-draft-attachment]',
+                            '.attachment-preview',
+                            '.media-preview'
+                        ];
+                        const seen = new Set();
+                        for (const sel of selectors) {
+                            for (const el of document.querySelectorAll(sel)) {
+                                const r = el.getBoundingClientRect();
+                                if (r.width > 0 && r.height > 0) seen.add(el);
+                            }
+                        }
+                        return seen.size;
+                    }"""
+                )
+                or 0
+            )
+        except Exception:
+            return 0
+
+    @staticmethod
+    def _wait_for_attachment_stage(page: Any, initial_count: int, *, timeout_ms: int = 4000) -> bool:
+        deadline = time.time() + (timeout_ms / 1000.0)
+        while time.time() < deadline:
+            if GoogleMessagesClient._count_composer_attachments(page) > initial_count:
+                return True
+            page.wait_for_timeout(300)
+        return GoogleMessagesClient._count_composer_attachments(page) > initial_count
+
+    @staticmethod
+    def _attach_via_datatransfer(page: Any, attachments: list[str], *, mode: str = "drop") -> bool:
+        """Stage files on the Google Messages composer using synthetic DragEvent drop or ClipboardEvent paste."""
+        payload = []
+        for fp in attachments:
+            p = Path(fp)
+            mime = mimetypes.guess_type(str(p))[0] or "application/octet-stream"
+            b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+            payload.append({"name": p.name, "mime": mime, "b64": b64})
+        return bool(
+            page.evaluate(
+                """({ files, mode }) => {
+                    const dt = new DataTransfer();
+                    for (const f of files) {
+                        const bin = atob(f.b64);
+                        const arr = new Uint8Array(bin.length);
+                        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+                        dt.items.add(new File([arr], f.name, { type: f.mime }));
+                    }
+                    const targets = [
+                        document.querySelector('mws-autosize-textarea textarea'),
+                        document.querySelector('textarea[aria-label*="message"]'),
+                        document.querySelector('div[role="textbox"][contenteditable="true"]'),
+                        document.querySelector('mws-message-compose'),
+                        document.querySelector('mws-conversation-view'),
+                        document.querySelector('main'),
+                    ].filter(Boolean);
+                    if (!targets.length) return false;
+                    if (mode === 'paste') {
+                        const box = targets[0];
+                        try { box.focus(); } catch (_) {}
+                        const ev = new ClipboardEvent('paste', {
+                            bubbles: true,
+                            cancelable: true,
+                            clipboardData: dt,
+                        });
+                        box.dispatchEvent(ev);
+                        return true;
+                    }
+                    const dropTarget = document.querySelector('mws-message-compose')
+                        || document.querySelector('mws-conversation-view')
+                        || targets[0];
+                    for (const type of ['dragenter', 'dragover', 'drop']) {
+                        const ev = new DragEvent(type, {
+                            bubbles: true,
+                            cancelable: true,
+                            dataTransfer: dt,
+                        });
+                        dropTarget.dispatchEvent(ev);
+                    }
+                    return true;
+                }""",
+                {"files": payload, "mode": mode},
+            )
+        )
+
+    def _attach_files_on_page(self, page: Any, attachments: list[str]) -> None:
+        """Attach one or more local files to an open Google Messages Web conversation cleanly."""
+        initial_count = self._count_composer_attachments(page)
+
+        file_inputs = page.locator('input[type="file"]')
+        if file_inputs.count() > 0:
+            try:
+                file_inputs.first.set_input_files(attachments)
+                if self._wait_for_attachment_stage(page, initial_count, timeout_ms=3500):
+                    return
+            except Exception:
+                pass
+
+        attach_selectors = [
+            'button[aria-label*="Select attachments"]',
+            'button[aria-label*="Attach"]',
+            'mws-message-compose-attachments button',
+            'button[data-e2e-picker-button]',
+            'button[data-e2e-attachments-button]',
+        ]
+        clicked_attach = False
+        for sel in attach_selectors:
+            loc = page.locator(sel)
+            cnt = 0
+            try:
+                cnt = loc.count()
+            except Exception:
+                continue
+            for i in range(cnt):
+                cand = loc.nth(i)
+                try:
+                    if not (cand.is_visible() and cand.is_enabled()):
+                        continue
+                except Exception:
+                    continue
+                fc_opened = False
+                try:
+                    with page.expect_file_chooser(timeout=2500) as fc_info:
+                        try:
+                            cand.click(timeout=4000)
+                        except Exception:
+                            cand.click(timeout=4000, force=True)
+                    fc_info.value.set_files(attachments)
+                    fc_opened = True
+                except Exception:
+                    clicked_attach = True
+                if fc_opened:
+                    if self._wait_for_attachment_stage(page, initial_count, timeout_ms=4500):
+                        return
+                    page.wait_for_timeout(1500)
+                    return
+
+                page.wait_for_timeout(700)
+                file_inputs = page.locator('input[type="file"]')
+                if file_inputs.count() > 0:
+                    file_inputs.first.set_input_files(attachments)
+                    if self._wait_for_attachment_stage(page, initial_count, timeout_ms=4500):
+                        return
+                    page.wait_for_timeout(1500)
+                    return
+
+                menu_items = page.locator(
+                    '[role="menu"] [role="menuitem"], .mat-mdc-menu-content button, .cdk-overlay-pane [role="menuitem"], .cdk-overlay-pane button'
+                )
+                mcnt = 0
+                try:
+                    mcnt = menu_items.count()
+                except Exception:
+                    mcnt = 0
+                preferred_item = None
+                for j in range(mcnt):
+                    item = menu_items.nth(j)
+                    try:
+                        if not (item.is_visible() and item.is_enabled()):
+                            continue
+                        label = (
+                            (item.inner_text() or "") + " " + (item.get_attribute("aria-label") or "")
+                        ).strip().lower()
+                    except Exception:
+                        continue
+                    if any(bad in label for bad in ("emoji", "sticker", "gif", "location", "schedule", "close")):
+                        continue
+                    if any(tok in label for tok in ("attach", "upload", "computer", "file", "photo", "image", "media", "device", "gallery")):
+                        preferred_item = item
+                        break
+                if preferred_item is not None:
+                    try:
+                        with page.expect_file_chooser(timeout=4500) as fc_info:
+                            preferred_item.click(timeout=4000)
+                        fc_info.value.set_files(attachments)
+                        if self._wait_for_attachment_stage(page, initial_count, timeout_ms=4500):
+                            return
+                        page.wait_for_timeout(1500)
+                        return
+                    except Exception:
+                        page.wait_for_timeout(600)
+                        file_inputs = page.locator('input[type="file"]')
+                        if file_inputs.count() > 0:
+                            file_inputs.first.set_input_files(attachments)
+                            if self._wait_for_attachment_stage(page, initial_count, timeout_ms=4500):
+                                return
+                            page.wait_for_timeout(1500)
+                            return
+                break
+            if clicked_attach:
+                break
+
+        try:
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(250)
+        except Exception:
+            pass
+
+        for dt_mode in ("drop", "paste"):
+            try:
+                if self._attach_via_datatransfer(page, attachments, mode=dt_mode):
+                    if self._wait_for_attachment_stage(page, initial_count, timeout_ms=4000):
+                        return
+            except Exception:
+                continue
+
+        raise RuntimeError(f"Could not stage {len(attachments)} attachment(s) in Google Messages composer.")
+
     def _web_send_message(
         self,
         profile: AccountProfile,
@@ -1310,8 +1562,11 @@ class GoogleMessagesClient:
 
         def _do_send(_ctx: Any, page: Any) -> dict[str, Any]:
             if conversation_id:
-                page.goto(self._web_url(profile, conversation_id), wait_until="domcontentloaded", timeout=40_000)
-                page.wait_for_timeout(3500)
+                target_url = self._web_url(profile, conversation_id)
+                cur_url = str(getattr(page, "url", "") or "")
+                if f"/web/conversations/{conversation_id}" not in cur_url:
+                    page.goto(target_url, wait_until="domcontentloaded", timeout=40_000)
+                    page.wait_for_timeout(3000)
                 set_agent_control_indicator(page, "Sending message…", mode="active")
                 self._ensure_active_session(page)
                 self._maybe_refresh_self_avatar(page, profile)
@@ -1327,37 +1582,64 @@ class GoogleMessagesClient:
                 to_input.wait_for(state="visible", timeout=20_000)
                 to_input.fill(recipient_query)
                 page.wait_for_timeout(1200)
-                page.keyboard.press("Enter")
-                page.wait_for_timeout(1500)
+                picked = False
+                for pick_sel in (
+                    'mw-contact-row button',
+                    'mws-contact-row button',
+                    'button[data-e2e-send-to-button]',
+                    'button:has-text("Send to")',
+                    'mws-contact-selector-button button',
+                ):
+                    pick_loc = page.locator(pick_sel)
+                    try:
+                        if pick_loc.count() > 0 and pick_loc.first.is_visible():
+                            pick_loc.first.click(timeout=4000)
+                            picked = True
+                            break
+                    except Exception:
+                        continue
+                if not picked:
+                    page.keyboard.press("Enter")
+                page.wait_for_timeout(1800)
+
+            box = page.locator(
+                'mws-autosize-textarea textarea, textarea[aria-label*="message"], div[role="textbox"][contenteditable="true"]'
+            ).first
+            box.wait_for(state="visible", timeout=20_000)
 
             if attachments:
-                file_inputs = page.locator('input[type="file"]')
-                if file_inputs.count() == 0:
-                    attach_btn = page.locator(
-                        'button[aria-label*="Attach"], button[aria-label*="Select attachments"], mws-message-compose-attachments button'
-                    ).first
-                    attach_btn.click()
-                    page.wait_for_timeout(800)
-                    file_inputs = page.locator('input[type="file"]')
-                file_inputs.first.set_input_files(attachments)
-                page.wait_for_timeout(2000)
+                self._attach_files_on_page(page, attachments)
+                page.wait_for_timeout(1500)
 
             if text:
-                box = page.locator(
-                    'mws-autosize-textarea textarea, textarea[aria-label*="message"], div[role="textbox"][contenteditable="true"]'
-                ).first
-                box.wait_for(state="visible", timeout=20_000)
                 box.click()
                 box.fill(text)
+                page.wait_for_timeout(500)
 
-            send_btn = page.locator(
-                'mws-message-send-button button, button[aria-label*="Send"], button[data-e2e-send-text-button]'
-            ).first
-            if send_btn.is_visible() and send_btn.is_enabled():
-                send_btn.click()
-            else:
+            sent_clicked = False
+            send_deadline = time.time() + 8.0
+            while time.time() < send_deadline and not sent_clicked:
+                send_loc = page.locator(
+                    'mws-message-send-button button, button[aria-label*="Send"], button[data-e2e-send-text-button]'
+                )
+                try:
+                    scnt = send_loc.count()
+                except Exception:
+                    scnt = 0
+                for idx in range(scnt):
+                    btn = send_loc.nth(idx)
+                    try:
+                        if btn.is_visible() and btn.is_enabled():
+                            btn.click(timeout=5000)
+                            sent_clicked = True
+                            break
+                    except Exception:
+                        continue
+                if not sent_clicked:
+                    page.wait_for_timeout(300)
+            if not sent_clicked:
                 page.keyboard.press("Enter")
-            page.wait_for_timeout(2000)
+            page.wait_for_timeout(2500)
 
             cur_url = page.url or ""
             m = re.search(r"/web/conversations/([^/?#]+)", cur_url)
