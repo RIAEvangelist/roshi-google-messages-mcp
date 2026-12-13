@@ -18,14 +18,15 @@
         <a href="capabilities.html">Capabilities</a>
         <a href="workflows.html">Temple Friends</a>
         <a href="privacy.html" aria-current="page">Privacy &amp; Vault</a>
-        <a href="tools.html">26 Tools</a>
+        <a href="tools.html">28 Tools</a>
         <a href="cli.html">CLI &amp; Setup</a>
+        <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp" target="_blank" rel="noreferrer">GitHub &nearr;</a>
       </nav>
     </div>
   </header>
 
   <main>
-    <span class="eyebrow">Privacy &amp; Chain-of-Custody</span>
+    <span class="eyebrow">Privacy, Encryption &amp; Intranet Controls &middot; v0.3.1</span>
     <h1>Lockable Privacy Policy &amp; Built-In 2FA OTP Shield</h1>
     <p class="lead">Text messages carry your most sensitive data — bank alerts, medical reminders, and 2FA login codes. Roshi's Google Messages MCP keeps strict boundaries enforced locally.</p>
 
@@ -46,6 +47,14 @@
         <h3>Non-Destructive Edit &amp; Delete Shield</h3>
         <p>Vaulted SMS/MMS/RCS messages in <code>~/RoshiGoogleMessages/vault.db</code> preserve <code>original_text</code>, <code>edit_history</code>, and <code>deleted_remotely_at</code> with SHA-256 media hashes.</p>
       </div>
+      <div class="card">
+        <h3>OS-Native Encrypted Cookies</h3>
+        <p>Session cookies are encrypted at rest via Windows DPAPI, macOS Keychain, or Linux Secret Service — never echoed into logs, MCP replies, or source repositories.</p>
+      </div>
+      <div class="card">
+        <h3>Local-Only &amp; Offline QR Intranet Access</h3>
+        <p>Defaults to strict <code>local_only</code> at <code>https://roshi.messages.local/</code>. Opt-in Intranet (LAN) hosting provides <strong>100% offline QR codes</strong>, HttpOnly cookie pairing, port-free mDNS (<code>&lt;machine&gt;.roshi.messages.local</code> &amp; single-label <code>.local</code>), <code>/trust</code> LAN CA bootstrap, unknown-host 404, and open-port fallback.</p>
+      </div>
     </section>
 
     <div class="callout">
@@ -54,7 +63,7 @@
   </main>
 
   <footer>
-    MIT License &middot; <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp">GitHub</a> &middot; Part of the Roshi Local-First MCP Suite
+    v0.3.1 &middot; MIT License &middot; <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp" target="_blank" rel="noreferrer">GitHub</a> &middot; <a href="https://pypi.org/project/roshi-google-messages-mcp/" target="_blank" rel="noreferrer">PyPI</a> &middot; <a href="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-google-messages-mcp" target="_blank" rel="noreferrer">Glama</a> &middot; Part of the Roshi Local-First MCP Suite
   </footer>
   <script src="app.js"></script>
 </body>

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>26 MCP Tools — Roshi's Google Messages MCP</title>
+  <title>28 MCP Tools — Roshi's Google Messages MCP</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -18,15 +18,16 @@
         <a href="capabilities.html">Capabilities</a>
         <a href="workflows.html">Temple Friends</a>
         <a href="privacy.html">Privacy &amp; Vault</a>
-        <a href="tools.html" aria-current="page">26 Tools</a>
+        <a href="tools.html" aria-current="page">28 Tools</a>
         <a href="cli.html">CLI &amp; Setup</a>
+        <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp" target="_blank" rel="noreferrer">GitHub &nearr;</a>
       </nav>
     </div>
   </header>
 
   <main>
-    <span class="eyebrow">MCP Tool Reference</span>
-    <h1>All 26 MCP Tools</h1>
+    <span class="eyebrow">MCP 2.x Stdio &amp; Streamable HTTP Reference &middot; v0.3.1</span>
+    <h1>All 28 MCP Tools</h1>
     <input id="tool-filter" class="filter-input" type="search" placeholder="Filter tools by name, category, or keyword...">
 
     <table>
@@ -35,7 +36,7 @@
       </thead>
       <tbody>
         <tr data-tool-row><td><code>messages_doctor</code></td><td>Diagnostics</td><td>Inspect browser availability, ADB, paired accounts, vault stats, privacy lock, and Roshi suite status.</td></tr>
-        <tr data-tool-row><td><code>connect_account</code></td><td>Auth</td><td>Pair <code>messages.google.com/web</code> (Google Account or QR code), Google Fi Sync, or local archive account.</td></tr>
+        <tr data-tool-row><td><code>connect_account</code></td><td>Auth</td><td>Pair <code>messages.google.com/web</code> via TWiN's Bridge or live Chrome/Edge profile (Google Account, QR code, or Google Fi Sync), or register a local archive account.</td></tr>
         <tr data-tool-row><td><code>list_accounts</code></td><td>Auth</td><td>List paired accounts (with <code>labels</code> and <code>is_default</code>), switch default, add/remove custom labels, or disconnect an account.</td></tr>
         <tr data-tool-row><td><code>manage_accounts</code></td><td>Auth</td><td>Unified Roshi MCP account manager (<code>list</code>, <code>set_default</code>, <code>add_label</code>, <code>remove_label</code>, <code>remove</code>); honors <code>ROSHI_ACCOUNT</code> / <code>AGY_ACCOUNT</code> and label lookup.</td></tr>
         <tr data-tool-row><td><code>list_conversations</code></td><td>Read</td><td>List SMS/MMS/RCS threads from vault or live web with search, unread, group, and archive filters.</td></tr>
@@ -60,12 +61,14 @@
         <tr data-tool-row><td><code>manage_watch_rules</code></td><td>Automation</td><td>Create, list, toggle, or delete watch rules for incoming SMS/MMS/RCS events.</td></tr>
         <tr data-tool-row><td><code>manage_messages_watcher</code></td><td>Automation</td><td>Start/stop background watcher daemon, run once, inspect new messages since cursor, or reset cursor.</td></tr>
         <tr data-tool-row><td><code>manage_scheduled_messages</code></td><td>Automation</td><td>Schedule future SMS/MMS texts, list jobs, cancel pending sends, or dispatch due outbox items.</td></tr>
+        <tr data-tool-row><td><code>manage_hosting</code></td><td>Hosting</td><td>Control <code>local_only</code> / Intranet (LAN) hosting at <code>https://roshi.messages.local/</code>, 100% offline QR + mDNS sharing, <code>/trust</code> CA bootstrap, open-port fallback, and Bearer token rotation.</td></tr>
+        <tr data-tool-row><td><code>open_dashboard</code></td><td>Studio</td><td>Start the Messages &amp; FTS5 Search Workbench and launch it as a native desktop app / installed PWA window.</td></tr>
       </tbody>
     </table>
   </main>
 
   <footer>
-    MIT License &middot; <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp">GitHub</a> &middot; Part of the Roshi Local-First MCP Suite
+    v0.3.1 &middot; MIT License &middot; <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp" target="_blank" rel="noreferrer">GitHub</a> &middot; <a href="https://pypi.org/project/roshi-google-messages-mcp/" target="_blank" rel="noreferrer">PyPI</a> &middot; <a href="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-google-messages-mcp" target="_blank" rel="noreferrer">Glama</a> &middot; Part of the Roshi Local-First MCP Suite
   </footer>
   <script src="app.js"></script>
 </body>

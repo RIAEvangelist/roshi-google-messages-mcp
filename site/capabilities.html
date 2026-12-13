@@ -18,25 +18,30 @@
         <a href="capabilities.html" aria-current="page">Capabilities</a>
         <a href="workflows.html">Temple Friends</a>
         <a href="privacy.html">Privacy &amp; Vault</a>
-        <a href="tools.html">26 Tools</a>
+        <a href="tools.html">28 Tools</a>
         <a href="cli.html">CLI &amp; Setup</a>
+        <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp" target="_blank" rel="noreferrer">GitHub &nearr;</a>
       </nav>
     </div>
   </header>
 
   <main>
-    <span class="eyebrow">Capabilities</span>
-    <h1>Local-First Access Across Live Web &amp; Backups</h1>
-    <p class="lead">Every text thread, MMS photo, and RCS chat lives inside one fast, searchable SQLite FTS5 vault on your machine.</p>
+    <span class="eyebrow">Capabilities &middot; v0.3.1</span>
+    <h1>Local-First Access Across Live Web, Studio &amp; Backups</h1>
+    <p class="lead">Every text thread, MMS photo, and RCS chat flows into one searchable SQLite FTS5 vault and live Messages Workbench at <code>https://roshi.messages.local/</code>.</p>
 
     <section class="grid">
       <div class="card">
-        <h3>Live <code>messages.google.com/web</code> Pairing</h3>
-        <p>Isolated Chrome/Edge session supporting both Google Account emoji-tap pairing, QR code pairing, and Google Fi Sync — with automatic <code>"Use here"</code> session recovery.</p>
+        <h3>TWiN's Bridge Priority &amp; Live Pairing</h3>
+        <p>Routes <code>messages.google.com/web</code> operations through <strong>TWiN's Bridge</strong> first with zero remote-debugging prompts, a hardened <strong>20s cold-wake / SSE wait</strong>, and strict no-CDP fallback when Bridge is installed. Without Bridge, uses persistent single-approval live-Chrome CDP with multi-profile discovery, idle auto-detach, Google Account / QR / Fi Sync pairing, automatic <code>"Use here"</code> recovery, and an <em>Under Agent Control</em> tab indicator.</p>
       </div>
       <div class="card">
-        <h3>Android SMS Backup &amp; Restore XML</h3>
-        <p>Streaming parser for <code>sms-*.xml</code> archives that imports SMS and group MMS threads while decoding Base64 MMS photos, audio, video, and vCards into SHA-256 media files.</p>
+        <h3>Messages Workbench &amp; Native Desktop App</h3>
+        <p>Explore conversations, filter FTS5 search results, inspect 24h-cached contact avatars, and manage accounts at <code>https://roshi.messages.local/</code> — launchable as an installed local PWA / desktop app via <code>open_dashboard</code> with branded OS process identity and custom Roshi icon.</p>
+      </div>
+      <div class="card">
+        <h3>Robust MMS Staging &amp; Android XML Import</h3>
+        <p>Reliable MMS photo/file attachment staging for live sends plus a streaming parser for Android <code>sms-*.xml</code> archives that decodes Base64 MMS photos, audio, video, and vCards into SHA-256 media files.</p>
       </div>
       <div class="card">
         <h3>FTS5 + Regex Search with &plusmn;N Context</h3>
@@ -47,18 +52,14 @@
         <p>Exports <code>messages.json</code>, <code>messages.md</code>, and a standalone dark/light <code>index.html</code> viewer with protocol filtering, media-only toggle, atomic <code>.part</code> copies, and <code>resume_export</code>.</p>
       </div>
       <div class="card">
-        <h3>Read-Only USB ADB &amp; Takeout Import</h3>
-        <p>Optionally ingest Google Takeout, JSON, NDJSON, or CSV archives, or pull SMS read-only directly from a connected Android phone via <code>adb</code>.</p>
-      </div>
-      <div class="card">
-        <h3>Calm Unread Digest</h3>
-        <p>One tool call summarizes unread SMS/MMS/RCS conversations, recent MMS media attachments, and any remotely deleted messages preserved in the vault.</p>
+        <h3>Read-Only USB ADB, Takeout &amp; Unread Digest</h3>
+        <p>Optionally ingest Google Takeout, JSON, NDJSON, or CSV archives, pull SMS read-only via <code>adb</code>, and summarize unread SMS/MMS/RCS threads and remote-deletion alerts in one call.</p>
       </div>
     </section>
   </main>
 
   <footer>
-    MIT License &middot; <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp">GitHub</a> &middot; Part of the Roshi Local-First MCP Suite
+    v0.3.1 &middot; MIT License &middot; <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp" target="_blank" rel="noreferrer">GitHub</a> &middot; <a href="https://pypi.org/project/roshi-google-messages-mcp/" target="_blank" rel="noreferrer">PyPI</a> &middot; <a href="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-google-messages-mcp" target="_blank" rel="noreferrer">Glama</a> &middot; Part of the Roshi Local-First MCP Suite
   </footer>
   <script src="app.js"></script>
 </body>

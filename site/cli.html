@@ -18,15 +18,20 @@
         <a href="capabilities.html">Capabilities</a>
         <a href="workflows.html">Temple Friends</a>
         <a href="privacy.html">Privacy &amp; Vault</a>
-        <a href="tools.html">26 Tools</a>
+        <a href="tools.html">28 Tools</a>
         <a href="cli.html" aria-current="page">CLI &amp; Setup</a>
+        <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp" target="_blank" rel="noreferrer">GitHub &nearr;</a>
       </nav>
     </div>
   </header>
 
   <main>
-    <span class="eyebrow">CLI &amp; Setup Guide</span>
+    <span class="eyebrow">CLI, Hosting &amp; Setup Guide &middot; v0.3.1</span>
     <h1>Install, Pair &amp; Run Standalone</h1>
+
+    <div class="callout">
+      <strong>TWiN's Bridge &amp; Workbench:</strong> Web operations prioritize <strong>TWiN's Bridge</strong> (zero remote-debugging prompts, 20s cold-wake / SSE wait, strict no-CDP fallback when installed) and fall back to persistent live-Chrome CDP with multi-profile discovery when Bridge is not installed. Open the local Messages Workbench anytime at <code>https://roshi.messages.local/</code> via <code>open_dashboard()</code>.
+    </div>
 
     <h2>1. Install &amp; Pair Google Messages</h2>
     <div class="code-box">
@@ -67,17 +72,20 @@ AGY_ACCOUNT=personal roshi-gmessages-cli digest --since 24h</code></pre>
 .\gmessages-tool.ps1 export "Brother Kenji" --output "$HOME\GoogleMessagesExports\Kenji"</code></pre>
     </div>
 
-    <h2>4. Lock Privacy Policy &amp; Protect 2FA OTP Codes</h2>
+    <h2>4. Lock Privacy Policy, OTP Shield &amp; Intranet Sharing</h2>
     <div class="code-box">
       <button class="copy-btn" data-copy-target="#cli-lock">Copy</button>
       <pre><code id="cli-lock">.\gmessages-tool.ps1 policy preset-on otp
 .\gmessages-tool.ps1 policy preset-on ssn
-.\gmessages-tool.ps1 policy lock</code></pre>
+.\gmessages-tool.ps1 policy lock
+
+# Optional Intranet (LAN) pairing with 100% offline QR code, mDNS &amp; /trust CA:
+# MCP tools: manage_hosting(action="enable_intranet"), open_dashboard()</code></pre>
     </div>
   </main>
 
   <footer>
-    MIT License &middot; <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp">GitHub</a> &middot; Part of the Roshi Local-First MCP Suite
+    v0.3.1 &middot; MIT License &middot; <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp" target="_blank" rel="noreferrer">GitHub</a> &middot; <a href="https://pypi.org/project/roshi-google-messages-mcp/" target="_blank" rel="noreferrer">PyPI</a> &middot; <a href="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-google-messages-mcp" target="_blank" rel="noreferrer">Glama</a> &middot; Part of the Roshi Local-First MCP Suite
   </footer>
   <script src="app.js"></script>
 </body>

@@ -21,7 +21,7 @@
         <a href="capabilities.html">Capabilities</a>
         <a href="workflows.html">Temple Friends</a>
         <a href="privacy.html">Privacy &amp; Vault</a>
-        <a href="tools.html">26 Tools</a>
+        <a href="tools.html">28 Tools</a>
         <a href="cli.html">CLI &amp; Setup</a>
         <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp" target="_blank" rel="noreferrer">GitHub &nearr;</a>
       </nav>
@@ -32,23 +32,23 @@
     <section class="hero">
       <img class="hero-banner" src="assets/roshi-google-messages-mcp-header.png?v=2" alt="Roshi's Google Messages MCP Hero Banner — Roshi and Johanna sharing glowing SMS and MMS bubbles on the lantern-lit temple veranda">
       <div class="hero-body">
-        <span class="eyebrow">Open MCP 2.x Server &middot; Hermes &middot; Antigravity &middot; Claude &middot; Codex &middot; goose &middot; VS Code &middot; CLI</span>
+        <span class="eyebrow">v0.3.1 &middot; Open MCP 2.x Server &middot; Hermes &middot; Antigravity &middot; Claude &middot; Codex &middot; goose &middot; VS Code &middot; CLI</span>
         <h1>Local-First SMS, MMS &amp; RCS for Google Messages</h1>
         <p class="lead">
-          Keep every text and photo with friends of the temple searchable and yours. Pair multiple accounts on
-          <strong><code>messages.google.com/web</code></strong> (Google Account, QR Code, or Google Fi Sync) with custom labels
-          and <code>ROSHI_ACCOUNT</code> / <code>AGY_ACCOUNT</code> selection, or import
-          <strong>Android SMS Backup &amp; Restore XML</strong> into a local SHA-256 SQLite FTS5 vault with 2FA OTP redaction,
+          Keep every text and photo with friends of the temple searchable and yours. Connect multiple accounts on
+          <strong><code>messages.google.com/web</code></strong> via <strong>TWiN's Bridge</strong> (zero-prompt priority) or live Chrome/Edge
+          multi-profile pairing (Google Account, QR Code, or Google Fi Sync) with OS-native encrypted cookies, robust MMS attachment staging,
+          a live Messages &amp; FTS5 workbench at <code>https://roshi.messages.local/</code>, Android SMS Backup XML import, 2FA OTP redaction,
           resumable HTML galleries, watch triggers, and safeguarded SMS/MMS sends.
         </p>
         <div class="cta-row">
           <a class="btn btn-primary" href="cli.html">Install &amp; Pair</a>
           <a class="btn" href="workflows.html">Temple Workflows</a>
-          <a class="btn" href="tools.html">All 26 MCP Tools</a>
+          <a class="btn" href="tools.html">All 28 MCP Tools</a>
           <a class="btn" href="https://github.com/RIAEvangelist/roshi-google-messages-mcp" target="_blank" rel="noreferrer">GitHub Repository &nearr;</a>
         </div>
         <div class="cta-row" style="margin-top: 0.75rem;" aria-label="Directories and Registries">
-          <a class="btn" href="https://pypi.org/project/roshi-google-messages-mcp/" target="_blank" rel="noreferrer">PyPI &nearr;</a>
+          <a class="btn" href="https://pypi.org/project/roshi-google-messages-mcp/" target="_blank" rel="noreferrer">PyPI (v0.3.1) &nearr;</a>
           <a class="btn" href="https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.RIAEvangelist/roshi-google-messages-mcp" target="_blank" rel="noreferrer">Official MCP Registry &nearr;</a>
           <a class="btn" href="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-google-messages-mcp" target="_blank" rel="noreferrer">Glama Directory &nearr;</a>
         </div>
@@ -56,7 +56,7 @@
     </section>
 
     <div class="callout">
-      <strong>100% Local-First Software:</strong> Installed and run locally on <strong>your own machine, device, or private server</strong> — never a cloud SaaS. All data, vaults, and credentials remain on hardware you control (defaults to <code>local_only</code>; optional Bearer-authenticated Intranet/LAN hosting is opt-in).
+      <strong>100% Local-First Software:</strong> Installed and run locally on <strong>your own machine, device, or private server</strong> — never a cloud SaaS. Served canonically at <code>https://roshi.messages.local/</code> in strict <code>local_only</code> mode by default, with optional Bearer-authenticated Intranet (LAN) pairing via 100% offline QR codes, port-free mDNS, and <code>/trust</code> LAN CA bootstrap.
     </div>
       <div style="margin:18px auto 0;text-align:center;">
         <a href="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-google-messages-mcp" target="_blank" rel="noopener">
@@ -67,20 +67,20 @@
 
     <section class="grid" aria-label="Documentation sections">
       <a class="card" href="capabilities.html">
-        <h3>Web Pairing, XML &amp; Vault &rarr;</h3>
-        <p>Google Account &amp; QR pairing, Google Fi Sync, streaming Android SMS Backup XML + Base64 MMS decoding, FTS5 search, and HTML galleries.</p>
+        <h3>TWiN's Bridge, Workbench &amp; Vault &rarr;</h3>
+        <p>Zero-prompt TWiN's Bridge routing, multi-profile discovery, live Messages &amp; FTS5 workbench at <code>https://roshi.messages.local/</code>, Android XML + MMS staging, and HTML galleries.</p>
       </a>
       <a class="card" href="workflows.html">
         <h3>SMS/MMS with Temple Friends &rarr;</h3>
-        <p>Safeguarded SMS/MMS photo sends, declarative watch triggers (reply, react, sync, export, Antigravity tasks), and scheduled reminders.</p>
+        <p>Safeguarded SMS/MMS photo sends with robust attachment staging, declarative watch triggers (reply, react, sync, export, Antigravity tasks), and scheduled reminders.</p>
       </a>
       <a class="card" href="privacy.html">
-        <h3>2FA OTP Redaction &amp; Privacy Lock &rarr;</h3>
-        <p>Built-in SMS OTP masking, Luhn-validated PII presets, phone-aware ignore lists, edit/deletion shield, and tamper-resistant CLI lock.</p>
+        <h3>2FA OTP Lock, Encryption &amp; LAN &rarr;</h3>
+        <p>OS-native DPAPI/Keychain cookie encryption, SMS OTP masking, phone-aware ignore lists, CLI lock, and 100% offline QR + mDNS Intranet pairing.</p>
       </a>
       <a class="card" href="tools.html">
-        <h3>26 MCP Tools Reference &rarr;</h3>
-        <p>Filterable reference covering multi-account <code>manage_accounts</code> labels, FTS5 search with &plusmn;N context, SMS Backup XML import, resumable exports, privacy, and automation.</p>
+        <h3>28 MCP Tools Reference &rarr;</h3>
+        <p>Filterable reference covering multi-account labels, FTS5 search with &plusmn;N context, SMS Backup XML import, resumable exports, privacy, hosting, and desktop app launch.</p>
       </a>
     </section>
 
@@ -121,7 +121,7 @@ args = ["roshi-google-messages-mcp"]</code></pre>
   </main>
 
   <footer>
-    MIT License &middot;
+    v0.3.1 &middot; MIT License &middot;
     <a href="https://github.com/RIAEvangelist/roshi-google-messages-mcp" target="_blank" rel="noreferrer">GitHub Repository</a> &middot;
     <a href="https://pypi.org/project/roshi-google-messages-mcp/" target="_blank" rel="noreferrer">PyPI</a> &middot;
     <a href="https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.RIAEvangelist/roshi-google-messages-mcp" target="_blank" rel="noreferrer">Official MCP Registry</a> &middot;
