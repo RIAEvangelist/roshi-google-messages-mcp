@@ -1731,7 +1731,11 @@ def browser_login_google_messages(
         )
         acct_hint = (existing_profile.email if existing_profile and existing_profile.email else "") or (alias or "")
         try:
-            from .twin_bridge_client import TwinBridgeClient, ensure_twin_bridge_session
+            from .twin_bridge_client import (
+                TwinBridgeClient,
+                TwinBridgeInstalledButUnavailableError,
+                ensure_twin_bridge_session,
+            )
 
             tb_sess = ensure_twin_bridge_session(
                 target_url,
@@ -1740,7 +1744,10 @@ def browser_login_google_messages(
                 account_hint=acct_hint or None,
                 mcp_id="roshi-google-messages-mcp",
                 wake_if_closed=True,
+                raise_if_installed=True,
             )
+        except TwinBridgeInstalledButUnavailableError:
+            raise
         except Exception:
             tb_sess = None
 
@@ -1750,7 +1757,7 @@ def browser_login_google_messages(
                 tb_client = TwinBridgeClient(
                     mcp_id="roshi-google-messages-mcp",
                     session_id=str(tb_sess.get("session_id") or ""),
-                    browser_id=str(tb_sess.get("browser_id") or bid_str),
+                    browser_id=str(tb_sess.get("browser") or tb_sess.get("browser_id") or bid_str),
                     profile_directory=tb_prof_dir,
                     account_hint=acct_hint,
                 )

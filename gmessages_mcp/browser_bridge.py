@@ -289,6 +289,7 @@ class PersistentCDPBridge:
         try:
             from .twin_bridge_client import (
                 TwinBridgeClient,
+                TwinBridgeInstalledButUnavailableError,
                 ensure_twin_bridge_session,
             )
         except Exception:
@@ -301,6 +302,7 @@ class PersistentCDPBridge:
             account_hint=account_hint,
             mcp_id="roshi-google-messages-mcp",
             wake_if_closed=True,
+            raise_if_installed=True,
         )
         if sess is None:
             return False, None
@@ -308,7 +310,7 @@ class PersistentCDPBridge:
         tb_client = TwinBridgeClient(
             mcp_id="roshi-google-messages-mcp",
             session_id=str(sess.get("session_id") or ""),
-            browser_id=str(sess.get("browser_id") or browser_id),
+            browser_id=str(sess.get("browser") or sess.get("browser_id") or browser_id),
             profile_directory=str(sess.get("profile_directory") or profile_directory or ""),
             account_hint=account_hint or "",
         )
@@ -336,6 +338,10 @@ class PersistentCDPBridge:
                 self._connected_at = time.time()
             self._last_used_at = time.time()
             self._reuse_count += 1
+        except TwinBridgeInstalledButUnavailableError:
+            self._tb_page = None
+            self._tb_ctx = None
+            raise
         except Exception:
             self._tb_page = None
             self._tb_ctx = None

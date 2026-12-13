@@ -225,7 +225,62 @@ class GoogleMessagesClient:
         auth_source = str(extra.get("auth_source") or "").strip()
         saved_browser = str(extra.get("browser") or "chrome").strip() or "chrome"
 
-        if auth_source == "live_browser_cdp":
+        if auth_source in ("live_browser_cdp", "twin_bridge"):
+            # Always prefer TWiN's Bridge when installed so legacy live_browser_cdp accounts
+            # don't pop Chrome 144+'s "Allow remote debugging?" dialog when unattended.
+            saved_pdir = str(extra.get("chrome_profile_directory") or "").strip() or None
+            acct_hint = str(profile.email or profile.alias or "").strip() or None
+            eff_url = target_url or self._web_url(profile)
+            try:
+                from .twin_bridge_client import (
+                    TwinBridgeClient,
+                    TwinBridgeInstalledButUnavailableError,
+                    ensure_twin_bridge_session,
+                )
+
+                tb_sess = ensure_twin_bridge_session(
+                    eff_url,
+                    browser_id=saved_browser,
+                    profile_directory=saved_pdir,
+                    account_hint=acct_hint,
+                    mcp_id="roshi-google-messages-mcp",
+                    wake_if_closed=True,
+                    raise_if_installed=True,
+                )
+            except TwinBridgeInstalledButUnavailableError:
+                raise
+            except Exception:
+                tb_sess = None
+
+            if tb_sess is not None:
+                tb_client = TwinBridgeClient(
+                    mcp_id="roshi-google-messages-mcp",
+                    session_id=str(tb_sess.get("session_id") or ""),
+                    browser_id=str(tb_sess.get("browser") or tb_sess.get("browser_id") or saved_browser),
+                    profile_directory=str(tb_sess.get("profile_directory") or saved_pdir or ""),
+                    account_hint=acct_hint or "",
+                )
+                tb_ctx, tb_page, opened_temp = tb_client.open_context_and_page(
+                    eff_url,
+                    match_prefixes=["https://messages.google.com/web"],
+                    activate=False,
+                    service_name="Roshi Google Messages",
+                    status_text="Syncing Messages…",
+                )
+                try:
+                    yield tb_ctx, tb_page, True
+                finally:
+                    try:
+                        tb_page.clear_indicator()
+                    except Exception:
+                        pass
+                    if opened_temp:
+                        try:
+                            tb_page.close()
+                        except Exception:
+                            pass
+                return
+
             live_cdp = detect_live_browser_cdp(saved_browser)
             if live_cdp is None:
                 live_cdp = _wake_live_browser_for_cdp(

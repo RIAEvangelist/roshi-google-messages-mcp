@@ -67,7 +67,10 @@ def test_persistent_cdp_bridge_connects_once_reuses_and_reconnects_on_drop(tmp_p
     }
 
     try:
+        from gmessages_mcp import twin_bridge_client as _tbc
+
         with (
+            mock.patch.object(_tbc, "ensure_twin_bridge_session", return_value=None),
             mock.patch.dict("sys.modules", {"playwright.sync_api": mock.MagicMock(sync_playwright=lambda: fake_sync_pw_obj)}),
             mock.patch.object(browser_bridge, "detect_live_browser_cdp", return_value=fake_live_cdp),
             mock.patch.object(browser_bridge, "bring_browser_window_to_front", return_value={"focused": True}) as mock_focus,
