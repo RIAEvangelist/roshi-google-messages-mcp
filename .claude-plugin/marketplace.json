@@ -6,13 +6,13 @@
   },
   "metadata": {
     "description": "Official plugin marketplace for Roshi's Google Messages MCP — local-first SMS, MMS & RCS vault, Android SMS Backup XML import, OTP/PII privacy lock, watch triggers, and safeguarded sends.",
-    "version": "0.3.1"
+    "version": "0.3.2"
   },
   "plugins": [
     {
       "name": "roshi-google-messages-mcp",
       "description": "Read, search, sync, import SMS Backup XML, export, redact OTPs/PII, watch, schedule, react, and send SMS/MMS/RCS messages via Google Messages.",
-      "version": "0.3.1",
+      "version": "0.3.2",
       "source": "./"
     }
   ]
