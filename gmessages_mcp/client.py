@@ -1961,19 +1961,31 @@ class GoogleMessagesClient:
             cur_url = str(getattr(page, "url", "") or "")
             if f"/web/conversations/{conv_id}" not in cur_url:
                 page.goto(target_url, wait_until="domcontentloaded", timeout=40_000)
-                page.wait_for_timeout(2500)
+                page.wait_for_timeout(2000)
             set_agent_control_indicator(page, f"Updating thread ({action})…", mode="active")
             self._ensure_active_session(page)
+            try:
+                page.wait_for_selector(
+                    'a[href*="/web/conversations/"], mws-conversation-list-item',
+                    timeout=12_000,
+                )
+            except Exception:
+                pass
+            page.wait_for_timeout(400)
 
             res = page.evaluate(
                 """async ({convId, act}) => {
                     const sleep = (ms) => new Promise(r => setTimeout(r, ms));
                     const closeMenus = async () => {
+                        const dlgCancel = Array.from(document.querySelectorAll('[role="dialog"] button, mat-dialog-container button'))
+                            .find(b => /cancel|close/i.test((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')));
+                        if (dlgCancel) { dlgCancel.click(); await sleep(150); }
                         document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
                         await sleep(120);
                         const bd = document.querySelector('.cdk-overlay-backdrop');
                         if (bd) bd.click();
                     };
+                    await closeMenus();
                     const findRow = () => {
                         const links = Array.from(document.querySelectorAll('a[href*="/web/conversations/"]'));
                         for (const a of links) {
@@ -1988,12 +2000,15 @@ class GoogleMessagesClient:
                     if (!row) {
                         const nav = document.querySelector('nav.conversation-list, mws-conversations-list');
                         if (nav) {
-                            for (let i = 0; i < 15; i++) {
+                            nav.scrollTop = 0;
+                            await sleep(250);
+                            row = findRow();
+                            for (let i = 0; !row && i < 18; i++) {
                                 const prev = nav.scrollTop;
                                 nav.scrollTop += Math.max(400, (nav.clientHeight || 600) * 0.85);
                                 await sleep(300);
                                 row = findRow();
-                                if (row || nav.scrollTop === prev) break;
+                                if (nav.scrollTop === prev) break;
                             }
                         }
                     }
