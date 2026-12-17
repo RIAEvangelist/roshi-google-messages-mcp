@@ -1,6 +1,6 @@
 {
   "name": "roshi-google-messages-mcp",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Local-first SMS, MMS & RCS for Google Messages (messages.google.com/web) — search, sync into a SHA-256 FTS5 vault, import SMS Backup XML, redact OTPs/PII under a CLI lock, automate watch triggers, and send safeguarded texts and MMS photos with friends of the temple.",
   "author": {
     "name": "RIAEvangelist (Roshi)",
