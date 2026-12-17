@@ -2953,6 +2953,13 @@ class HostingManager:
                     account=payload.get("account"),
                     dry_run=bool(payload.get("dry_run", True)),
                 )
+            elif op == "manage_conversation":
+                res = cli_obj.manage_conversation(
+                    str(payload.get("conversation") or ""),
+                    str(payload.get("action") or ""),
+                    account=payload.get("account"),
+                    dry_run=bool(payload.get("dry_run", True)),
+                )
             else:
                 return int(HTTPStatus.BAD_REQUEST), {"error": f"Unsupported bridge op {op!r}.", "error_type": "ValueError"}
             return int(HTTPStatus.OK), {"status": "ok", "op": op, "result": res, "bridge": self._cdp_bridge.status()}

@@ -552,5 +552,80 @@ class TestServerAndManifests(unittest.TestCase):
         self.assertEqual(server_json["packages"][0]["version"], __version__)
 
 
+class TestManageConversationDeleteAndChainOfCustody(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.policy = PrivacyPolicy(self.root / "privacy_policy.json")
+        self.store = AccountStore(self.root / "state")
+        self.vault = MessagesVault(self.root / "vault", policy=self.policy)
+        self.client = GoogleMessagesClient(self.store, self.policy, self.vault)
+        register_local_account(self.store, alias="temple", make_default=True)
+        self.vault.upsert_conversation(
+            "temple",
+            {"conversation_id": "conv_spam", "display_name": "(800) 555-0199", "phone_numbers": ["+18005550199"]},
+        )
+        self.vault.upsert_message(
+            "temple",
+            {
+                "conversation_id": "conv_spam",
+                "conversation_name": "(800) 555-0199",
+                "message_id": "msg_spam_1",
+                "sender_name": "(800) 555-0199",
+                "sender_phone": "+18005550199",
+                "protocol": "SMS",
+                "timestamp_ms": 1700000000000,
+                "text": "Promo alert: reply YES for offers",
+            },
+        )
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_manage_conversation_delete_dry_run_and_chain_of_custody(self) -> None:
+        with self.assertRaises(ValueError):
+            self.client.manage_conversation("conv_spam", "purge")
+
+        preview = self.client.manage_conversation("conv_spam", "delete", dry_run=True)
+        self.assertTrue(preview["dry_run"])
+        self.assertEqual(preview["action"], "delete")
+        self.assertTrue(preview["vault_chain_of_custody_preserved"])
+
+        res = self.client.manage_conversation("conv_spam", "delete", dry_run=False)
+        self.assertFalse(res["dry_run"])
+        self.assertEqual(res["status"], "conversation_delete")
+        self.assertEqual(res["preserved_messages_stamped"], 1)
+
+        # Vault row remains intact with deleted_remotely_at stamped (never deleted locally)
+        preserved = self.vault.get_messages("conv_spam", account="temple", include_deleted_remotely=True)
+        msgs = preserved["messages"]
+        self.assertEqual(len(msgs), 1)
+        self.assertTrue(bool(msgs[0]["deleted_remotely_at"]))
+
+    def test_manage_conversation_web_mode_executes_live_dom_and_preserves_vault(self) -> None:
+        self.store.upsert_account(
+            AccountProfile(
+                alias="web_live",
+                mode="web",
+                email="user@example.com",
+                extra={"auth_source": "playwright"},
+            )
+        )
+        self.vault.upsert_conversation(
+            "web_live",
+            {"conversation_id": "conv_web_spam", "display_name": "(800) 555-0100", "phone_numbers": ["+18005550100"]},
+        )
+        calls: list[tuple[str, str]] = []
+
+        def fake_web(profile, *, conv_id, conv_name, action):
+            calls.append((conv_id, action))
+            return {"ok": True, "detail": f"clicked_{action}"}
+
+        self.client._web_manage_conversation = fake_web  # type: ignore[method-assign]
+        res = self.client.manage_conversation("conv_web_spam", "delete", account="web_live", dry_run=False)
+        self.assertEqual(calls, [("conv_web_spam", "delete")])
+        self.assertEqual(res["web_detail"], "clicked_delete")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -805,13 +805,13 @@ def manage_reaction(
 @mcp.tool(
     title="Manage Conversation State",
     description=(
-        "Archive, unarchive, mark_read, mute, or unmute a Google Messages conversation. "
-        "Defaults to `dry_run=True`."
+        "Archive, unarchive, mark_read, mute, unmute, or delete (move to trash) a Google Messages conversation "
+        "on live web while preserving vaulted history (`deleted_remotely_at`). Defaults to `dry_run=True`."
     ),
     annotations=ToolAnnotations(
         title="Manage Conversation State",
         read_only_hint=False,
-        destructive_hint=False,
+        destructive_hint=True,
         idempotent_hint=False,
         open_world_hint=True,
     ),
@@ -822,7 +822,7 @@ def manage_conversation(
     account: str | None = None,
     dry_run: bool = True,
 ) -> dict[str, Any]:
-    """Archive, unarchive, mark_read, mute, or unmute a thread."""
+    """Archive, unarchive, mark_read, mute, unmute, or delete (move to trash) a thread."""
     return client.manage_conversation(
         conversation=conversation,
         action=action,

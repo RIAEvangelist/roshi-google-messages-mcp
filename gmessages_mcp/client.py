@@ -1946,6 +1946,124 @@ class GoogleMessagesClient:
         )
         return {"dry_run": False, "status": "reacted", "conversation_id": conv_id, "message_id": message_id, "emoji": emoji}
 
+    def _web_manage_conversation(
+        self,
+        profile: AccountProfile,
+        *,
+        conv_id: str,
+        conv_name: str,
+        action: str,
+    ) -> dict[str, Any]:
+        """Execute a conversation state mutation (`delete`, `archive`, `unarchive`, `mute`, `unmute`, `mark_read`) on messages.google.com/web."""
+        target_url = self._web_url(profile, conv_id)
+
+        def _do_manage(_ctx: Any, page: Any) -> dict[str, Any]:
+            cur_url = str(getattr(page, "url", "") or "")
+            if f"/web/conversations/{conv_id}" not in cur_url:
+                page.goto(target_url, wait_until="domcontentloaded", timeout=40_000)
+                page.wait_for_timeout(2500)
+            set_agent_control_indicator(page, f"Updating thread ({action})…", mode="active")
+            self._ensure_active_session(page)
+
+            res = page.evaluate(
+                """async ({convId, act}) => {
+                    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+                    const closeMenus = async () => {
+                        document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+                        await sleep(120);
+                        const bd = document.querySelector('.cdk-overlay-backdrop');
+                        if (bd) bd.click();
+                    };
+                    const findRow = () => {
+                        const links = Array.from(document.querySelectorAll('a[href*="/web/conversations/"]'));
+                        for (const a of links) {
+                            const m = (a.getAttribute('href') || '').match(/conversations\\/([^/?#]+)/);
+                            if (m && m[1] === convId) {
+                                return a.closest('mws-conversation-list-item') || a.parentElement || a;
+                            }
+                        }
+                        return null;
+                    };
+                    let row = findRow();
+                    if (!row) {
+                        const nav = document.querySelector('nav.conversation-list, mws-conversations-list');
+                        if (nav) {
+                            for (let i = 0; i < 15; i++) {
+                                const prev = nav.scrollTop;
+                                nav.scrollTop += Math.max(400, (nav.clientHeight || 600) * 0.85);
+                                await sleep(300);
+                                row = findRow();
+                                if (row || nav.scrollTop === prev) break;
+                            }
+                        }
+                    }
+                    if (!row) {
+                        if (act === 'mark_read') return {ok: true, detail: 'opened_conversation'};
+                        return {ok: false, error: 'conversation_row_not_found'};
+                    }
+                    row.scrollIntoView({block: 'nearest'});
+                    await sleep(120);
+                    const menuBtn = row.querySelector(
+                        'button[aria-label^="Options for"], button[aria-label*="More" i], button[data-e2e-conversation-menu-button], mws-conversation-list-item-menu button'
+                    );
+                    if (!menuBtn) {
+                        if (act === 'mark_read') return {ok: true, detail: 'opened_conversation'};
+                        return {ok: false, error: 'options_button_not_found'};
+                    }
+                    menuBtn.click();
+                    await sleep(300);
+                    const items = Array.from(document.querySelectorAll('[role="menuitem"], .mat-mdc-menu-item, .mat-menu-item'));
+                    const patterns = {
+                        delete: /^(move to trash|delete)$/i,
+                        archive: /^archive$/i,
+                        unarchive: /^unarchive$/i,
+                        mute: /^(mute|mute notifications|turn off notifications)$/i,
+                        unmute: /^(unmute|unmute notifications|turn on notifications)$/i,
+                        mark_read: /^mark as read$/i,
+                    };
+                    const pat = patterns[act];
+                    const match = pat ? items.find(el => pat.test((el.innerText || '').trim())) : null;
+                    if (!match) {
+                        const labels = items.map(el => (el.innerText || '').trim()).filter(Boolean);
+                        await closeMenus();
+                        if (act === 'mark_read') return {ok: true, detail: 'opened_conversation', available_menu_items: labels};
+                        return {ok: false, error: 'menu_item_not_found', available_menu_items: labels};
+                    }
+                    match.click();
+                    await sleep(400);
+                    if (act === 'delete') {
+                        const dialog = document.querySelector('[role="dialog"], mat-dialog-container, .mat-mdc-dialog-container');
+                        if (dialog) {
+                            const btns = Array.from(dialog.querySelectorAll('button'));
+                            const confirmBtn = btns.find(b => {
+                                const txt = ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')).trim();
+                                return /move to trash|delete|confirm/i.test(txt) && !/cancel/i.test(txt);
+                            });
+                            if (!confirmBtn) {
+                                await closeMenus();
+                                return {ok: false, error: 'confirm_delete_button_not_found'};
+                            }
+                            confirmBtn.click();
+                            await sleep(650);
+                        }
+                    }
+                    return {ok: true, detail: `clicked_${act}`};
+                }""",
+                {"convId": conv_id, "act": action},
+            )
+            return dict(res or {"ok": False, "error": "empty_evaluate_result"})
+
+        outcome = self._run_with_page(
+            profile,
+            _do_manage,
+            target_url=target_url,
+            status_text=f"Managing {conv_name[:20]} ({action})…",
+            headless=True,
+        )
+        if not outcome.get("ok"):
+            raise RuntimeError(f"Live web {action!r} failed for {conv_id}: {outcome.get('error') or outcome}")
+        return outcome
+
     def manage_conversation(
         self,
         conversation: str,
@@ -1954,10 +2072,13 @@ class GoogleMessagesClient:
         account: str | None = None,
         dry_run: bool = True,
     ) -> dict[str, Any]:
-        """Archive, unarchive, mark_read, or mute a conversation (updates local vault + live web when applicable)."""
+        """Archive, unarchive, mark_read, mute, unmute, or delete a conversation (live web + non-destructive vault)."""
         act = action.strip().lower()
-        if act not in ("archive", "unarchive", "mark_read", "mute", "unmute"):
-            raise ValueError("Invalid action. Use 'archive', 'unarchive', 'mark_read', 'mute', or 'unmute'.")
+        valid_actions = ("archive", "unarchive", "mark_read", "mute", "unmute", "delete")
+        if act not in valid_actions:
+            raise ValueError(
+                "Invalid action. Use 'archive', 'unarchive', 'mark_read', 'mute', 'unmute', or 'delete'."
+            )
         profile = self.store.get_account(account)
         conv_id, conv_name = self._resolve_conversation_target(profile, conversation)
         self.policy.ensure_conversation_allowed(
@@ -1970,13 +2091,35 @@ class GoogleMessagesClient:
                 "conversation_id": conv_id,
                 "conversation_name": self.policy.redact_text(conv_name),
                 "action": act,
+                "will_mutate_live_web": profile.mode != "local",
+                "vault_chain_of_custody_preserved": True,
             }
+
+        if profile.mode != "local" and self._is_live_cdp_profile(profile):
+            handled, delegated = self._try_daemon_bridge_execute(
+                "manage_conversation",
+                {
+                    "conversation": conversation,
+                    "action": act,
+                    "account": profile.alias,
+                    "dry_run": False,
+                },
+            )
+            if handled and isinstance(delegated, dict):
+                return delegated
+
+        web_result: dict[str, Any] = {"ok": True, "detail": "local_only"}
+        if profile.mode != "local":
+            web_result = self._web_manage_conversation(
+                profile, conv_id=conv_id, conv_name=conv_name, action=act
+            )
 
         existing = self.vault.resolve_conversation(conv_id, account=profile.alias) or {
             "conversation_id": conv_id,
             "display_name": conv_name,
         }
         now_ms = int(time.time() * 1000)
+        preserved_stamped = 0
         if act == "archive":
             existing["is_archived"] = True
         elif act == "unarchive":
@@ -1988,6 +2131,12 @@ class GoogleMessagesClient:
             existing["is_muted"] = True
         elif act == "unmute":
             existing["is_muted"] = False
+        elif act == "delete":
+            # Preserve SHA-256 chain-of-custody: stamp deleted_remotely_at instead of purging vaulted rows.
+            stamped = self.vault.mark_deleted_remotely(profile.alias, conv_id, live_message_ids=set())
+            preserved_stamped = len(stamped)
+            existing["is_archived"] = True
+            existing["deleted_remotely_at"] = now_iso()
 
         self.vault.upsert_conversation(profile.alias, existing, account_email=profile.email)
         return {
@@ -1995,6 +2144,8 @@ class GoogleMessagesClient:
             "status": f"conversation_{act}",
             "account": profile.alias,
             "conversation_id": conv_id,
+            "web_detail": web_result.get("detail"),
+            "preserved_messages_stamped": preserved_stamped,
         }
 
     def _resolve_conversation_target(self, profile: AccountProfile, query: str) -> tuple[str, str]:
