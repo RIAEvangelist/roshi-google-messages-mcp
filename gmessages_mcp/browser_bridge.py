@@ -290,6 +290,7 @@ class PersistentCDPBridge:
             from .twin_bridge_client import (
                 TwinBridgeClient,
                 TwinBridgeInstalledButUnavailableError,
+                _cdp_fallback_forced_by_env,
                 ensure_twin_bridge_session,
             )
         except Exception:
@@ -342,10 +343,15 @@ class PersistentCDPBridge:
             self._tb_page = None
             self._tb_ctx = None
             raise
-        except Exception:
+        except Exception as exc:
             self._tb_page = None
             self._tb_ctx = None
-            return False, None
+            if _cdp_fallback_forced_by_env():
+                return False, None
+            raise TwinBridgeInstalledButUnavailableError(
+                f"TWiN's Bridge is connected for {browser_id}, but could not open a healthy Google Messages tab "
+                f"({exc}); refusing to fall back to Chrome remote debugging."
+            ) from exc
 
         set_agent_control_indicator(tb_page, status_text, mode="active")
         try:
