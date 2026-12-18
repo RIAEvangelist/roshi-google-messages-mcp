@@ -602,3 +602,34 @@ def test_browser_qr_emoji_connect_refresh_lifecycle_and_zero_cookie_leakage(tmp_
             assert not re.search(r"http://(?:127\.0\.0\.1|localhost):\d+", html_body)
         finally:
             mgr.stop()
+
+
+def test_dashboard_html_scripts_pass_syntax_check(tmp_path: Path) -> None:
+    """Every inline <script> rendered by render_dashboard_html must parse cleanly with zero JS syntax errors."""
+    import shutil
+    import subprocess
+
+    html = hosting.render_dashboard_html(
+        {
+            "host": "127.0.0.1",
+            "port": 8789,
+            "intranet_enabled": False,
+            "require_auth": True,
+            "masked_token": "rsh_...abcd",
+            "canonical_url": "https://roshi.messages.local/",
+            "bind_mode": "local_only",
+            "lan_urls": [],
+            "service_name": "Roshi's Google Messages",
+            "version": "0.3.1",
+        }
+    )
+    scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, flags=re.S)
+    assert len(scripts) >= 1
+    assert "textContent=''" not in html
+    node_bin = shutil.which("node")
+    assert node_bin, "Node.js is required to syntax-check rendered dashboard script blocks"
+    for idx, script in enumerate(scripts):
+        js_file = tmp_path / f"dashboard_script_{idx}.js"
+        js_file.write_text(script, encoding="utf-8")
+        proc = subprocess.run([node_bin, "--check", str(js_file)], capture_output=True, text=True)
+        assert proc.returncode == 0, f"Dashboard script[{idx}] failed node --check: {proc.stderr}"

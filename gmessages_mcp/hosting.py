@@ -2237,7 +2237,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       const cls = "avatar-circle" + (extraClass ? (" " + extraClass) : "");
       const init = escHtml(initialsFor(label));
       if (avatarUrl) {{
-        return '<span class="' + cls + '" title="' + escHtml(label || "") + '"><img src="' + escHtml(avatarUrl) + '" alt="" loading="lazy" onerror="this.parentNode.textContent=\'' + init + '\'" /></span>';
+        return '<span class="' + cls + '" title="' + escHtml(label || "") + '"><img src="' + escHtml(avatarUrl) + '" alt="" loading="lazy" data-init="' + init + '" onerror="this.parentNode.textContent=this.dataset.init" /></span>';
       }}
       return '<span class="' + cls + '" title="' + escHtml(label || "") + '">' + init + '</span>';
     }}
