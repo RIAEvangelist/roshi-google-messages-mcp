@@ -205,16 +205,29 @@ def build_parser() -> argparse.ArgumentParser:
     p_test.add_argument("sample_text")
 
     # watch
-    p_watch = sub.add_parser("watch", help="Watch rules & background polling daemon")
+    p_watch = sub.add_parser("watch", help="Watch rules, delta probes & background polling daemon")
     w_sub = p_watch.add_subparsers(dest="w_cmd", required=True)
     w_sub.add_parser("status", help="Show watcher status")
     w_sub.add_parser("list", help="List watch rules")
+    p_wprobe = w_sub.add_parser("probe", help="Run a cheap conversation-list delta hash probe (Emissary-compatible JSON)")
+    p_wprobe.add_argument("--account")
+    p_wprobe.add_argument("--hot-conversation", action="append", dest="hot_conversations", default=[])
+    p_wprobe.add_argument("--force-all", action="store_true")
+    p_wprobe.add_argument("--always-sync-hot", action="store_true")
+    p_wprobe.add_argument("--download-media", action="store_true")
+    p_wprobe.add_argument("--advance-cursor", action="store_true")
     p_wonce = w_sub.add_parser("run-once", help="Run one watch evaluation pass")
+    p_wonce.add_argument("--account")
     p_wonce.add_argument("--sync", action="store_true")
+    p_wonce.add_argument("--delta-probe", action="store_true")
+    p_wonce.add_argument("--hot-conversation", action="append", dest="hot_conversations", default=[])
     p_wonce.add_argument("--dry-run", action="store_true")
     p_wdaemon = w_sub.add_parser("daemon", help="Run foreground watcher loop")
+    p_wdaemon.add_argument("--account")
     p_wdaemon.add_argument("--interval", type=float, default=20.0)
     p_wdaemon.add_argument("--sync", action="store_true")
+    p_wdaemon.add_argument("--delta-probe", action="store_true")
+    p_wdaemon.add_argument("--hot-conversation", action="append", dest="hot_conversations", default=[])
 
     # schedule
     p_sched = sub.add_parser("schedule", help="Local scheduled SMS/MMS outbox")
@@ -546,13 +559,38 @@ def main(argv: list[str] | None = None) -> int:
             _print_json(watcher.status())
         elif args.w_cmd == "list":
             _print_json({"rules": watcher.list_rules()})
+        elif args.w_cmd == "probe":
+            res = watcher.delta_probe(
+                account=args.account,
+                hot_conversations=args.hot_conversations or None,
+                force_all=bool(args.force_all),
+                sync_changed_only=not bool(args.always_sync_hot),
+                download_media=bool(args.download_media),
+                advance_cursor=bool(args.advance_cursor),
+            )
+            _print_json(res)
+            return 0 if res.get("status") == "ok" else 1
         elif args.w_cmd == "run-once":
-            _print_json(watcher.run_once(sync_first=args.sync, dry_run=args.dry_run))
+            _print_json(
+                watcher.run_once(
+                    account=args.account,
+                    sync_first=args.sync,
+                    delta_probe=bool(args.delta_probe),
+                    hot_conversations=args.hot_conversations or None,
+                    dry_run=args.dry_run,
+                )
+            )
         elif args.w_cmd == "daemon":
             print(f"[roshi-google-messages-mcp] Watching every {args.interval}s (Ctrl+C to stop)...", file=sys.stderr)
             try:
                 while True:
-                    res = watcher.run_once(sync_first=args.sync, dry_run=False)
+                    res = watcher.run_once(
+                        account=args.account,
+                        sync_first=args.sync,
+                        delta_probe=bool(args.delta_probe),
+                        hot_conversations=args.hot_conversations or None,
+                        dry_run=False,
+                    )
                     if res["new_messages"] or res["triggered_count"]:
                         _print_json(res)
                     time.sleep(max(5.0, args.interval))

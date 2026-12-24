@@ -38,6 +38,11 @@ from .client import GoogleMessagesClient
 from .exporter import export_conversation
 from .policy import DEFAULT_STATE_DIR, PrivacyPolicy, normalize_phone_digits
 from .vault import MessagesVault, format_timestamp_ms, now_iso, parse_timestamp_filter
+from .watch_delta import (
+    maybe_register_emissary_cadence,
+    maybe_star_conversation,
+    should_unstar_for_rule,
+)
 
 VALID_EVENTS = ("message_added", "message_edited", "message_deleted", "mms_received")
 VALID_ACTIONS = ("reply", "react", "sync", "export", "webhook", "antigravity_task", "command")
@@ -155,6 +160,10 @@ class MessagesWatchEngine:
         include_outgoing: bool = False,
         cooldown_seconds: int = 10,
         enabled: bool = True,
+        cadence: bool | dict[str, Any] = False,
+        auto_star: bool = False,
+        conversation_id: str | None = None,
+        hot_conversation: bool = False,
     ) -> dict[str, Any]:
         if not name or not name.strip():
             raise ValueError("Rule 'name' cannot be empty.")
@@ -195,12 +204,34 @@ class MessagesWatchEngine:
             ac["type"] = atype
             clean_actions.append(ac)
 
-        rule = {
+        cadence_reg = maybe_register_emissary_cadence(
+            cadence,
+            account=account.strip() if account else None,
+            conversation=conversation.strip() if conversation else None,
+            rule_name=name.strip(),
+            channel="sms",
+            label_prefix="Google Messages",
+            module_cli="gmessages_mcp.cli",
+            hot_flag="--hot-conversation",
+        )
+        star_meta: dict[str, Any] = {"enabled": False}
+        if auto_star:
+            s_res = maybe_star_conversation(conversation_id, starred=True)
+            star_meta = {
+                "enabled": True,
+                "conversationId": str(s_res.get("conversation_id") or conversation_id or ""),
+                "status": str(s_res.get("status") or ""),
+                "wasAlreadyStarred": bool(s_res.get("was_already_starred", False)),
+                "autoStarred": bool(s_res.get("changed", False)),
+            }
+
+        rule: dict[str, Any] = {
             "id": f"rule-{uuid.uuid4().hex[:8]}",
             "name": name.strip(),
             "enabled": bool(enabled),
             "createdAt": now_iso(),
             "eventTypes": ev_list,
+            "hotConversation": bool(hot_conversation or bool(conversation)),
             "match": {
                 "account": account.strip() if account else None,
                 "conversation": conversation.strip() if conversation else None,
@@ -214,6 +245,10 @@ class MessagesWatchEngine:
             "cooldownSeconds": max(0, int(cooldown_seconds)),
             "actions": clean_actions,
         }
+        if cadence:
+            rule["cadence"] = cadence_reg
+        if auto_star:
+            rule["autoStar"] = star_meta
         with self._lock:
             rules = self._load_rules()
             rules.append(rule)
@@ -225,16 +260,55 @@ class MessagesWatchEngine:
         return rule
 
     def toggle_rule(self, rule_id_or_name: str, enabled: bool) -> dict[str, Any]:
+        unstar_cid = ""
+        restar_cid = ""
+        matched: dict[str, Any] | None = None
         with self._lock:
             rules = self._load_rules()
             for r in rules:
                 if r.get("id") == rule_id_or_name or r.get("name", "").lower() == rule_id_or_name.lower():
                     r["enabled"] = bool(enabled)
+                    matched = r
+                    if not enabled:
+                        unstar_cid = should_unstar_for_rule(rules, r, id_key="id")
+                    else:
+                        meta = r.get("autoStar") if isinstance(r.get("autoStar"), dict) else {}
+                        if meta.get("enabled") and meta.get("conversationId"):
+                            restar_cid = str(meta["conversationId"])
                     self._save_rules(rules)
-                    return r
-        raise LookupError(f"Watch rule {rule_id_or_name!r} not found.")
+                    break
+        if matched is None:
+            raise LookupError(f"Watch rule {rule_id_or_name!r} not found.")
+        if unstar_cid:
+            maybe_star_conversation(unstar_cid, starred=False)
+            with self._lock:
+                rules = self._load_rules()
+                for r in rules:
+                    if r.get("id") == matched.get("id") and isinstance(r.get("autoStar"), dict):
+                        r["autoStar"]["status"] = "unstarred"
+                        r["autoStar"]["autoStarred"] = False
+                        matched = r
+                        self._save_rules(rules)
+                        break
+        elif restar_cid:
+            s_res = maybe_star_conversation(restar_cid, starred=True)
+            if isinstance(matched.get("autoStar"), dict) and s_res.get("status") == "starred":
+                with self._lock:
+                    rules = self._load_rules()
+                    for r in rules:
+                        if r.get("id") == matched.get("id") and isinstance(r.get("autoStar"), dict):
+                            prior_status = str(r["autoStar"].get("status") or "")
+                            if prior_status == "unstarred":
+                                r["autoStar"]["wasAlreadyStarred"] = bool(s_res.get("was_already_starred", False))
+                                r["autoStar"]["autoStarred"] = bool(s_res.get("changed", False))
+                            r["autoStar"]["status"] = "starred"
+                            matched = r
+                            self._save_rules(rules)
+                            break
+        return matched
 
     def delete_rule(self, rule_id_or_name: str) -> dict[str, Any]:
+        unstar_cid = ""
         with self._lock:
             rules = self._load_rules()
             kept = []
@@ -248,8 +322,96 @@ class MessagesWatchEngine:
                     kept.append(r)
             if removed is None:
                 raise LookupError(f"Watch rule {rule_id_or_name!r} not found.")
+            unstar_cid = should_unstar_for_rule(kept, removed, id_key="id")
             self._save_rules(kept)
-            return {"deleted": True, "rule": removed}
+        unstar_res = maybe_star_conversation(unstar_cid, starred=False) if unstar_cid else None
+        out: dict[str, Any] = {"deleted": True, "rule": removed}
+        if unstar_res is not None:
+            out["auto_unstar"] = unstar_res
+        return out
+
+    def hot_conversations(
+        self, *, account: str | None = None, extra: list[str] | tuple[str, ...] | None = None
+    ) -> list[str]:
+        """Collect hot conversation targets from explicit args and enabled watch rules."""
+        ordered: list[str] = []
+        seen: set[str] = set()
+
+        def _add(val: str | None) -> None:
+            s = str(val or "").strip()
+            if s and s.lower() not in seen:
+                seen.add(s.lower())
+                ordered.append(s)
+
+        for item in extra or ():
+            _add(item)
+        acct_low = (account or "").strip().lower()
+        for r in self._load_rules():
+            if not r.get("enabled", True):
+                continue
+            m = r.get("match") or {}
+            r_acct = str(m.get("account") or "").strip().lower()
+            if acct_low and r_acct and r_acct != acct_low:
+                continue
+            if r.get("hotConversation", True) and m.get("conversation"):
+                _add(str(m["conversation"]))
+        return ordered
+
+    def delta_probe(
+        self,
+        *,
+        account: str | None = None,
+        hot_conversations: list[str] | tuple[str, ...] | None = None,
+        force_all: bool = False,
+        sync_changed_only: bool = True,
+        download_media: bool = False,
+        advance_cursor: bool = False,
+        snapshot_path: Path | str | None = None,
+    ) -> dict[str, Any]:
+        """Run a cheap conversation-list delta hash probe and return Emissary-compatible JSON."""
+        eff_hot = self.hot_conversations(account=account, extra=hot_conversations)
+        probe_res = self.client.delta_probe_conversations(
+            account=account,
+            hot_conversations=eff_hot,
+            force_all=force_all,
+            sync_changed_only=sync_changed_only,
+            download_media=download_media,
+            snapshot_path=snapshot_path,
+        )
+        new_check = self.check_new_messages(
+            account=account,
+            sync_first=False,
+            advance_cursor=advance_cursor,
+            include_outgoing=False,
+            limit=50,
+        )
+        unseen_incoming: list[dict[str, Any]] = []
+        unseen_ids: list[str] = []
+        for msg in new_check.get("messages") or []:
+            mid = str(msg.get("message_id") or "").strip()
+            if mid:
+                unseen_ids.append(mid)
+            unseen_incoming.append(
+                {
+                    "conversation_id": str(msg.get("conversation_id") or ""),
+                    "conversation_label": str(msg.get("conversation_name") or msg.get("conversation_id") or ""),
+                    "message_id": mid,
+                    "sender": str(msg.get("sender_name") or "Unknown"),
+                    "preview": str(msg.get("text") or "").strip()[:220],
+                    "message_ts": round(float(msg.get("timestamp_ms") or 0) / 1000.0, 3)
+                    if msg.get("timestamp_ms")
+                    else time.time(),
+                }
+            )
+        out = dict(probe_res)
+        out["hot_conversations"] = eff_hot
+        out["unseen_incoming"] = unseen_incoming
+        out["unseen_ids"] = unseen_ids
+        out["new_activity"] = bool(
+            probe_res.get("new_activity") or probe_res.get("any_changed") or unseen_incoming
+        )
+        self._last_poll_at = now_iso()
+        return out
 
     def reset_cursor(self, since: str | int | None = None) -> dict[str, Any]:
         ts_ms = parse_timestamp_filter(since) if since is not None else int(time.time() * 1000)
@@ -510,14 +672,26 @@ class MessagesWatchEngine:
         account: str | None = None,
         conversation: str | None = None,
         sync_first: bool = False,
+        delta_probe: bool = False,
+        hot_conversations: list[str] | tuple[str, ...] | None = None,
         dry_run: bool = False,
         process_scheduled: bool = True,
     ) -> dict[str, Any]:
         """Evaluate enabled watch rules once against newly arrived messages and dispatch due scheduled SMS/MMS."""
+        probe_summary: dict[str, Any] | None = None
+        if sync_first and delta_probe and not conversation:
+            probe_summary = self.delta_probe(
+                account=account,
+                hot_conversations=hot_conversations,
+                advance_cursor=False,
+            )
+            sync_first_for_check = False
+        else:
+            sync_first_for_check = sync_first
         check = self.check_new_messages(
             account=account,
             conversation=conversation,
-            sync_first=sync_first,
+            sync_first=sync_first_for_check,
             advance_cursor=not dry_run,
             include_outgoing=True,
             limit=100,
@@ -562,7 +736,7 @@ class MessagesWatchEngine:
 
         self._last_poll_at = now_iso()
         self._polls_completed += 1
-        return {
+        out: dict[str, Any] = {
             "checked_at": self._last_poll_at,
             "dry_run": dry_run,
             "new_messages": check["count"],
@@ -571,6 +745,16 @@ class MessagesWatchEngine:
             "triggered": triggered,
             "outbox": outbox_res,
         }
+        if probe_summary is not None:
+            out["delta_probe"] = {
+                "elapsed_seconds": probe_summary.get("elapsed_seconds"),
+                "checked_items": probe_summary.get("checked_items"),
+                "skipped_items": probe_summary.get("skipped_items"),
+                "changed_items": probe_summary.get("changed_items"),
+                "any_changed": probe_summary.get("any_changed"),
+                "delta_plan": probe_summary.get("delta_plan"),
+            }
+        return out
 
     # ------------------------------------------------------------------
     # Local Scheduled SMS/MMS Outbox Queue
@@ -706,6 +890,8 @@ class MessagesWatchEngine:
         poll_interval_seconds: float = 20.0,
         account: str | None = None,
         sync_first: bool = True,
+        delta_probe: bool = False,
+        hot_conversations: list[str] | tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
         if self._thread and self._thread.is_alive():
             return self.status()
@@ -715,7 +901,14 @@ class MessagesWatchEngine:
         def _loop() -> None:
             while not self._stop_event.is_set():
                 try:
-                    self.run_once(account=account, sync_first=sync_first, dry_run=False, process_scheduled=True)
+                    self.run_once(
+                        account=account,
+                        sync_first=sync_first,
+                        delta_probe=delta_probe,
+                        hot_conversations=hot_conversations,
+                        dry_run=False,
+                        process_scheduled=True,
+                    )
                     self._last_error = ""
                 except Exception as exc:
                     self._last_error = str(exc)

@@ -989,7 +989,9 @@ def test_redaction(sample_text: str) -> dict[str, Any]:
     description=(
         "Create, list, enable/disable, or delete declarative watch rules for incoming SMS/MMS/RCS events "
         "(`message_added`, `message_edited`, `message_deleted`, `mms_received`). "
-        "Supported actions: `reply`, `react`, `sync`, `export`, `webhook`, `antigravity_task`, `command`."
+        "Supported actions: `reply`, `react`, `sync`, `export`, `webhook`, `antigravity_task`, `command`. "
+        "Supports optional `cadence` registration with roshi-emissary-mcp (https://roshi.emissary.local/) "
+        "and `auto_star` on the owning Antigravity conversation."
     ),
     annotations=ToolAnnotations(
         title="Manage Watch Rules",
@@ -1015,6 +1017,10 @@ def manage_watch_rules(
     include_outgoing: bool = False,
     cooldown_seconds: int = 10,
     enabled: bool = True,
+    cadence: bool | dict[str, Any] = False,
+    auto_star: bool = False,
+    conversation_id: str | None = None,
+    hot_conversation: bool = False,
 ) -> dict[str, Any]:
     """Manage declarative watch/trigger rules."""
     act = action.strip().lower()
@@ -1038,6 +1044,10 @@ def manage_watch_rules(
             include_outgoing=include_outgoing,
             cooldown_seconds=cooldown_seconds,
             enabled=enabled,
+            cadence=cadence,
+            auto_star=auto_star,
+            conversation_id=conversation_id,
+            hot_conversation=hot_conversation,
         )
         return {"added": True, "rule": rule}
     if act in ("enable", "disable", "toggle"):
@@ -1056,8 +1066,8 @@ def manage_watch_rules(
     title="Manage Google Messages Watcher",
     description=(
         "Start/stop the background SMS/MMS/RCS watcher daemon (`start`, `stop`), inspect `status`, "
-        "evaluate rules once (`run_once`), inspect only brand-new messages since cursor (`check_new`), "
-        "or `reset_cursor`."
+        "run a cheap conversation-list delta hash probe (`delta_probe`), evaluate rules once (`run_once`), "
+        "inspect only brand-new messages since cursor (`check_new`), or `reset_cursor`."
     ),
     annotations=ToolAnnotations(
         title="Manage Google Messages Watcher",
@@ -1073,6 +1083,9 @@ def manage_messages_watcher(
     conversation: str | None = None,
     poll_interval_seconds: float = 20.0,
     sync_first: bool = False,
+    delta_probe: bool = False,
+    hot_conversations: list[str] | None = None,
+    force_all: bool = False,
     dry_run: bool = False,
     since: str | None = None,
     limit: int = 50,
@@ -1083,15 +1096,28 @@ def manage_messages_watcher(
         return watcher.status()
     if act == "start":
         return watcher.start(
-            poll_interval_seconds=poll_interval_seconds, account=account, sync_first=sync_first
+            poll_interval_seconds=poll_interval_seconds,
+            account=account,
+            sync_first=sync_first,
+            delta_probe=delta_probe,
+            hot_conversations=hot_conversations,
         )
     if act == "stop":
         return watcher.stop()
+    if act == "delta_probe":
+        return watcher.delta_probe(
+            account=account,
+            hot_conversations=hot_conversations,
+            force_all=force_all,
+            advance_cursor=False,
+        )
     if act == "run_once":
         return watcher.run_once(
             account=account,
             conversation=conversation,
             sync_first=sync_first,
+            delta_probe=delta_probe,
+            hot_conversations=hot_conversations,
             dry_run=dry_run,
         )
     if act == "check_new":
@@ -1104,7 +1130,9 @@ def manage_messages_watcher(
         )
     if act == "reset_cursor":
         return watcher.reset_cursor(since=since)
-    raise ValueError("Unsupported action. Use 'status', 'start', 'stop', 'run_once', 'check_new', or 'reset_cursor'.")
+    raise ValueError(
+        "Unsupported action. Use 'status', 'start', 'stop', 'delta_probe', 'run_once', 'check_new', or 'reset_cursor'."
+    )
 
 
 @mcp.tool(

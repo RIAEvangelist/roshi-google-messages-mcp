@@ -48,6 +48,14 @@ from .vault import (
     parse_timestamp_to_ms,
     sha256_bytes,
 )
+from .watch_delta import (
+    build_probe_envelope,
+    compute_delta_hash,
+    default_delta_snapshot_path,
+    diff_delta_snapshots,
+    load_delta_snapshots,
+    save_delta_snapshots,
+)
 
 
 def _guess_ext_from_ct(ct: str | None) -> str:
@@ -1170,6 +1178,245 @@ class GoogleMessagesClient:
             "results": results,
             "vault_stats": self.vault.stats(),
         }
+
+    def delta_probe_conversations(
+        self,
+        *,
+        account: str | None = None,
+        hot_conversations: list[str] | tuple[str, ...] = (),
+        force_all: bool = False,
+        max_conversations: int = 40,
+        max_messages_per_conversation: int = 50,
+        sync_changed_only: bool = True,
+        download_media: bool = False,
+        snapshot_path: Path | str | None = None,
+    ) -> dict[str, Any]:
+        """Cheap unread/snippet/timestamp conversation-list delta hash probe.
+
+        Skips dormant unchanged conversations while preserving full-sweep fallback whenever
+        the conversation list is unavailable or unmapped unread conversations appear.
+        """
+        t0 = time.monotonic()
+        checked_at = now_iso()
+        profile = self.store.get_account(account)
+        if profile.mode == "local":
+            return build_probe_envelope(
+                status="error",
+                checked_at=checked_at,
+                elapsed_seconds=time.monotonic() - t0,
+                checked_items=[],
+                skipped_items=[],
+                changed_items=[],
+                unseen_incoming=[],
+                unseen_ids=[],
+                any_changed=False,
+                errors=[{"account": profile.alias, "error": "Local archive-only accounts do not support live delta probes."}],
+                account=profile.alias,
+                mode=profile.mode,
+            )
+        if self.policy.is_account_ignored(profile.alias, profile.email):
+            raise PermissionError(f"Access denied by local privacy ignore policy for account {profile.alias!r}.")
+
+        if self._is_live_cdp_profile(profile) and snapshot_path is None:
+            handled, delegated = self._try_daemon_bridge_execute(
+                "delta_probe",
+                {
+                    "account": profile.alias,
+                    "hot_conversations": list(hot_conversations or ()),
+                    "force_all": bool(force_all),
+                    "max_conversations": int(max_conversations),
+                    "max_messages_per_conversation": int(max_messages_per_conversation),
+                    "sync_changed_only": bool(sync_changed_only),
+                    "download_media": bool(download_media),
+                },
+                timeout=180.0,
+            )
+            if handled and isinstance(delegated, dict):
+                return dict(delegated)
+
+        snap_file = (
+            Path(snapshot_path).expanduser()
+            if snapshot_path is not None
+            else default_delta_snapshot_path(self.store.state_dir, profile.alias)
+        )
+        prev_snaps = load_delta_snapshots(snap_file)
+
+        def _probe_on_page(_ctx: Any, page: Any) -> dict[str, Any]:
+            raw_convs = self._scrape_conversations_from_page(page, profile, limit=max_conversations)
+            allowed_convs: list[dict[str, Any]] = []
+            descriptors: list[dict[str, Any]] = []
+            for conv in raw_convs:
+                if self.policy.is_conversation_ignored(conv):
+                    continue
+                self.vault.upsert_conversation(profile.alias, conv, account_email=profile.email)
+                cid = str(conv.get("conversation_id") or "").strip()
+                if not cid:
+                    continue
+                cur_hash = compute_delta_hash(
+                    {
+                        "display_name": str(conv.get("display_name") or ""),
+                        "snippet": str(conv.get("snippet") or ""),
+                        "unread": int(bool(conv.get("unread_count"))),
+                        "is_group": bool(conv.get("is_group", False)),
+                    }
+                )
+                allowed_convs.append(conv)
+                descriptors.append(
+                    {
+                        "conversation_id": cid,
+                        "display_name": str(conv.get("display_name") or cid),
+                        "snippet": str(conv.get("snippet") or ""),
+                        "unread_count": int(conv.get("unread_count") or 0),
+                        "hash": cur_hash,
+                    }
+                )
+
+            if not raw_convs:
+                return build_probe_envelope(
+                    status="ok",
+                    checked_at=checked_at,
+                    elapsed_seconds=time.monotonic() - t0,
+                    checked_items=[],
+                    skipped_items=[],
+                    changed_items=[],
+                    unseen_incoming=[],
+                    unseen_ids=[],
+                    any_changed=False,
+                    new_activity=False,
+                    errors=[],
+                    account=profile.alias,
+                    mode=profile.mode,
+                    snapshot_path=str(snap_file),
+                    delta_plan={
+                        "full_sweep": True,
+                        "fallback_reason": "list_unavailable",
+                        "selected_count": 0,
+                        "skipped_count": 0,
+                    },
+                    synced_conversations=[],
+                )
+
+            plan = diff_delta_snapshots(
+                prev_snaps,
+                descriptors,
+                key_field="conversation_id",
+                hash_field="hash",
+                unread_field="unread_count",
+                hot_ids=hot_conversations,
+                force_all=force_all,
+            )
+            by_id = {str(c.get("conversation_id") or ""): c for c in allowed_convs}
+            to_fetch = list(plan["to_fetch_ids"])
+            skipped_ids = list(plan["skipped_ids"])
+            changed_ids: list[str] = list(plan["changed_ids"])
+            synced_items: list[dict[str, Any]] = []
+            errors: list[dict[str, Any]] = []
+            any_changed = bool(changed_ids)
+            any_unread = bool(plan["unread_ids"])
+
+            for cid in to_fetch:
+                conv = by_id.get(cid)
+                if not conv:
+                    continue
+                red_name = self.policy.redact_text(conv.get("display_name") or cid)
+                reasons = plan["reasons_by_id"].get(cid, [])
+                should_sync = (
+                    (not sync_changed_only)
+                    or ("changed" in reasons)
+                    or ("cold_cache" in reasons)
+                    or ("unread" in reasons)
+                    or bool(plan["full_sweep"])
+                )
+                if not should_sync:
+                    synced_items.append(
+                        {
+                            "conversation_id": cid,
+                            "label": red_name,
+                            "reasons": reasons,
+                            "synced": False,
+                            "fetched": 0,
+                            "added": 0,
+                            "edited": 0,
+                        }
+                    )
+                    continue
+                try:
+                    raw_msgs = self._scrape_messages_from_page(
+                        page,
+                        profile,
+                        cid,
+                        str(conv.get("display_name") or cid),
+                        limit=max_messages_per_conversation,
+                        download_media=download_media,
+                    )
+                    one = self._persist_synced_messages(
+                        profile,
+                        cid,
+                        str(conv.get("display_name") or cid),
+                        raw_msgs,
+                        detect_remote_deletions=True,
+                    )
+                    added = int(one.get("added") or 0)
+                    edited = int(one.get("edited") or 0)
+                    if (added > 0 or edited > 0) and cid not in changed_ids:
+                        changed_ids.append(cid)
+                        any_changed = True
+                    synced_items.append(
+                        {
+                            "conversation_id": cid,
+                            "label": red_name,
+                            "reasons": reasons,
+                            "synced": True,
+                            "fetched": int(one.get("fetched") or 0),
+                            "added": added,
+                            "edited": edited,
+                        }
+                    )
+                except Exception as exc:
+                    errors.append({"conversation_id": cid, "label": red_name, "error": str(exc)})
+
+            try:
+                save_delta_snapshots(snap_file, plan["next_snapshots"])
+            except Exception:
+                pass
+
+            return build_probe_envelope(
+                status="ok" if (synced_items or not errors) else "error",
+                checked_at=checked_at,
+                elapsed_seconds=time.monotonic() - t0,
+                checked_items=to_fetch,
+                skipped_items=skipped_ids,
+                changed_items=changed_ids,
+                unseen_incoming=[],
+                unseen_ids=[],
+                any_changed=any_changed,
+                new_activity=bool(any_changed or any_unread),
+                errors=errors,
+                account=profile.alias,
+                mode=profile.mode,
+                snapshot_path=str(snap_file),
+                synced_conversations=synced_items,
+                delta_plan={
+                    "full_sweep": plan["full_sweep"],
+                    "fallback_reason": plan["fallback_reason"],
+                    "selected_count": len(to_fetch),
+                    "skipped_count": len(skipped_ids),
+                    "cold_ids": plan["cold_ids"],
+                    "unread_ids": plan["unread_ids"],
+                    "hot_ids": plan["hot_ids"],
+                },
+            )
+
+        res = self._run_with_page(
+            profile,
+            _probe_on_page,
+            target_url=self._web_url(profile),
+            status_text=f"Delta-probing {profile.alias}…",
+            headless=True,
+        )
+        profile.last_sync_at = now_iso()
+        self.store.upsert_account(profile, make_default=profile.is_default)
+        return res
 
     # ------------------------------------------------------------------
     # Optional Read-Only Android ADB SMS Sync

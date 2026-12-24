@@ -2937,6 +2937,16 @@ class HostingManager:
                     max_messages_per_conversation=int(payload.get("max_messages_per_conversation") or 100),
                     download_media=bool(payload.get("download_media", True)),
                 )
+            elif op == "delta_probe":
+                res = cli_obj.delta_probe_conversations(
+                    account=payload.get("account"),
+                    hot_conversations=tuple(payload.get("hot_conversations") or ()),
+                    force_all=bool(payload.get("force_all", False)),
+                    max_conversations=int(payload.get("max_conversations") or 40),
+                    max_messages_per_conversation=int(payload.get("max_messages_per_conversation") or 50),
+                    sync_changed_only=bool(payload.get("sync_changed_only", True)),
+                    download_media=bool(payload.get("download_media", False)),
+                )
             elif op == "send_message":
                 res = cli_obj.send_message(
                     str(payload.get("recipient_or_conversation") or ""),
