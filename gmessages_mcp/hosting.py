@@ -501,6 +501,14 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       --sans: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
     }}
     * {{ box-sizing: border-box; }}
+    :focus-visible {{ outline: 2px solid var(--cyan); outline-offset: 2px; }}
+    .sr-only {{ position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }}
+    .skip-link {{
+      position: fixed; inset-inline-start: 14px; top: -60px; z-index: 9999;
+      padding: 8px 14px; border-radius: 9px; font-size: 12px; font-weight: 700;
+      background: var(--gold); color: #08101c; text-decoration: none;
+    }}
+    .skip-link:focus, .skip-link:focus-visible {{ top: 10px; }}
     body {{
       margin: 0;
       font-family: var(--sans);
@@ -906,9 +914,15 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
     .acct-head-flex {{ display: flex; align-items: center; gap: 11px; }}
     .thread-head-flex {{ display: flex; align-items: center; gap: 10px; }}
     footer {{ text-align: center; color: var(--muted); font-size: 0.82rem; margin-top: 26px; }}
+    @media (max-width: 640px) {{
+      .wrap {{ padding: 16px 12px 40px; }}
+      header.hero {{ padding: 16px; }}
+      .grid {{ grid-template-columns: 1fr; }}
+    }}
   </style>
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
   <div class="wrap">
     <header class="hero">
       <div class="brand">
@@ -933,6 +947,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
     <div id="lan-auth-banner" class="auth-banner">
       <strong>Intranet Bearer Token Required:</strong> Enter your <code>rsh_...</code> token to manage hosting from this LAN device.
       <div class="btn-row">
+        <label for="lan-token-input" class="sr-only">Intranet Bearer Token</label>
         <input id="lan-token-input" type="password" placeholder="rsh_..." autocomplete="off" />
         <button id="btn-save-lan-token" class="primary" type="button">Unlock Session</button>
       </div>
@@ -975,6 +990,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
       </button>
     </nav>
 
+    <main id="main-content" tabindex="-1">
     <div id="tab-messages" class="tab-panel active">
       <section class="card" style="margin-bottom:20px;">
         <div class="card-head">
@@ -1147,12 +1163,13 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
 # Streamable HTTP MCP Path: /mcp</pre>
     </section>
     </div>
+    </main>
 
     <footer>
       Roshi Sanctuary Hosting · Strictly Local-Only by Default · Controlled via <a href="{sm_url}">Roshi Server Manager</a>
     </footer>
   </div>
-  <div id="toast" class="toast"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <div id="add-account-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="add-account-title">
     <div class="modal-card">
@@ -2667,6 +2684,16 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
     document.getElementById("btn-refresh-thread").addEventListener("click", () => {{
       if (activeConversation) loadConversationThread(activeConversation, false);
     }});
+
+    (function syncDashboardDocumentLocale() {{
+      try {{
+        const raw = (Array.isArray(navigator.languages) && navigator.languages[0]) || navigator.language || "en";
+        const base = (typeof Intl !== "undefined" && Intl.Locale) ? new Intl.Locale(raw).language : String(raw).split("-")[0];
+        const clean = (base || "en").toLowerCase();
+        document.documentElement.lang = clean;
+        document.documentElement.dir = (clean === "ar" || clean === "he") ? "rtl" : "ltr";
+      }} catch (_) {{}}
+    }})();
 
     render(currentState);
     loadAccounts(true).then(() => {{

@@ -682,6 +682,14 @@ def render_lan_signin_gate_html(service_name: str, *, canonical_hostname: str = 
 <style>
   :root {{ color-scheme: dark; }}
   * {{ box-sizing: border-box; }}
+  :focus-visible {{ outline: 2px solid #38bdf8; outline-offset: 2px; }}
+  .sr-only {{ position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }}
+  .skip-link {{
+    position: fixed; inset-inline-start: 14px; top: -60px; z-index: 9999;
+    padding: 8px 14px; border-radius: 9px; font-size: 12px; font-weight: 700;
+    background: #d4a853; color: #08101c; text-decoration: none;
+  }}
+  .skip-link:focus, .skip-link:focus-visible {{ top: 10px; }}
   body {{
     margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
     background: radial-gradient(circle at 50% 30%, #111d30 0%, #08101c 75%);
@@ -716,20 +724,22 @@ def render_lan_signin_gate_html(service_name: str, *, canonical_hostname: str = 
 </style>
 </head>
 <body>
-  <div class="card">
+  <a class="skip-link" href="#main-content">Skip to Intranet sign-in</a>
+  <main id="main-content" tabindex="-1" class="card">
     <div class="pill">INTRANET (LAN) ACCESS</div>
     <h1>{safe_name}</h1>
-    <p id="status-msg">Enter the local Intranet access token shown on the host computer (or scan the QR code from the host dashboard).</p>
+    <p id="status-msg" role="status" aria-live="polite">Enter the local Intranet access token shown on the host computer (or scan the QR code from the host dashboard).</p>
     <form id="pair-form">
+      <label for="tok-input" class="sr-only">Intranet Access Token</label>
       <input id="tok-input" type="password" autocomplete="off" placeholder="rsh_..." required />
       <button type="submit" id="submit-btn">Sign In on This Device</button>
     </form>
-    <div class="err" id="err-box"></div>
+    <div class="err" id="err-box" role="alert" aria-live="assertive"></div>
     <div class="note">Sets a secure HttpOnly session cookie on this device — no token stays in the URL bar.{f" ({safe_host})" if safe_host else ""}</div>
     <div class="note" style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.08);">
       Want trusted HTTPS padlock &amp; Installable App (PWA)? <a id="trust-link" href="/trust" style="color:#d4a853;font-weight:600;">Install Local CA Certificate</a>
     </div>
-  </div>
+  </main>
   <script>
     (function() {{
       async function exchange(token) {{
@@ -766,6 +776,15 @@ def render_lan_signin_gate_html(service_name: str, *, canonical_hostname: str = 
         var t = (document.getElementById("tok-input").value || "").trim();
         if (t) exchange(t);
       }});
+      (function syncPairingDocumentLocale() {{
+        try {{
+          var raw = (Array.isArray(navigator.languages) && navigator.languages[0]) || navigator.language || "en";
+          var base = (typeof Intl !== "undefined" && Intl.Locale) ? new Intl.Locale(raw).language : String(raw).split("-")[0];
+          var clean = (base || "en").toLowerCase();
+          document.documentElement.lang = clean;
+          document.documentElement.dir = (clean === "ar" || clean === "he") ? "rtl" : "ltr";
+        }} catch (_) {{}}
+      }})();
     }})();
   </script>
 </body>
