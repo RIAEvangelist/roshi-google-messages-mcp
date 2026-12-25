@@ -238,3 +238,27 @@ MIT — see [LICENSE](./LICENSE).
   roshi-gmessages-cli hosting serve --mcp-http   # optional Streamable HTTP MCP (/mcp) for LAN clients
   ```
 - **Security:** Enabling `intranet` mode auto-generates a `rsh_...` Bearer token stored privately in `~/.roshi-google-messages-mcp/hosting.json` (`0600` on POSIX), requires `Authorization: Bearer <token>` on all non-loopback `/api/v1/hosting` requests, never leaks raw tokens in status outputs, and syncs exposure with `https://roshi.servers.local/`.
+
+---
+
+## Accessibility & Internationalization (WAI-ARIA 1.2 + 10 Locales)
+
+Both the documentation site ([`site/app.js`](site/app.js)) and the Sanctuary Status / Intranet sign-in UI ([`gmessages_mcp/hosting.py`](gmessages_mcp/hosting.py), [`gmessages_mcp/lan_share.py`](gmessages_mcp/lan_share.py)) support standards-based accessibility and browser locale detection:
+
+- **WAI-ARIA 1.2 & Keyboard Ergonomics:** Semantic landmarks, skip-to-content navigation, accessible status announcements/labels, and keyboard focus flows.
+- **10 Languages with RTL Support (`Intl.Locale`):** Browser auto-detection and switcher support for `en`, `es`, `fr`, `de`, `pt`, `ar` (RTL `dir="rtl"`), `zh`, `ja`, `hi`, and `vi`.
+
+---
+
+## The Wizard Nexus & Roshi Ecosystem
+
+**Roshi's Google Messages MCP** is built by **RIAEvangelist (Roshi)** as part of **The Wizard Nexus (TWiN)** local-first AI & litigation transparency ecosystem:
+
+- **The Wizard Nexus:** [https://thewizardnexus.com/](https://thewizardnexus.com/) · **Technology & Architecture:** [https://thewizardnexus.com/technology.html](https://thewizardnexus.com/technology.html)
+- **Roshi MCP Environment & Storefront:** [https://roshi.thewizardnexus.com/](https://roshi.thewizardnexus.com/)
+- **Companion TWiN Platforms:** **Redress** ([https://redress.thewizardnexus.com/](https://redress.thewizardnexus.com/)) · **Sentinel** ([https://sentinel.thewizardnexus.com/](https://sentinel.thewizardnexus.com/)) · **PreCrisis** ([https://precrisis.ai/](https://precrisis.ai/))
+- **Documentation Site:** [https://riaevangelist.github.io/roshi-google-messages-mcp/](https://riaevangelist.github.io/roshi-google-messages-mcp/)
+
+## License
+
+MIT © 2026 RIAEvangelist (Roshi) — see [LICENSE](LICENSE). Commercial storefront & ecosystem information: [https://roshi.thewizardnexus.com/](https://roshi.thewizardnexus.com/).
